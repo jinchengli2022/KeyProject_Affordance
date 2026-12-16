@@ -19,6 +19,9 @@ textarea { display: block; width: 100%; resize: vertical; min-height: 76px; padd
 input:focus, select:focus, textarea:focus { outline: 2px solid #a5d2b9; outline-offset: 1px; }
 label { line-height: 1.5; }
 #query-section .primary { width: 100%; margin-top: 16px; }
+.object-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:12px 0 7px; }
+.object-heading label { margin:0; }
+.object-heading button { padding:5px 9px; color:var(--green); }
 .dirty-state { font-size: 12px; margin-top: 10px; color: var(--green); }
 .prompt-section { margin-top: 30px; background: white; padding: 22px; border: 1px solid var(--line); border-radius: 10px; }
 .prompt-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; }
@@ -54,12 +57,13 @@ textarea { font-family: ui-monospace, SFMono-Regular, Consolas, "Affordance Live
 #cloud-frame { margin-left:14px; font-size:12px; color:var(--muted); }
 .cloud-toolbar { display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding:0 16px 12px; }
 .cloud-toolbar .controls { margin-left:auto; }
+.cloud-toolbar .mode-toggle { margin:0; }
 .cloud-toolbar button, .cloud-toolbar select { font-size:12px; padding:7px 11px; }
 .cloud-toolbar select { width:auto; }
 .cloud-stage { position:relative; height:clamp(330px, 48vh, 640px); background:#101e21; }
 #cloud { display:block; width:100%; height:100%; touch-action:none; cursor:grab; }
 #cloud:active { cursor:grabbing; }
-#cloud-message { position:absolute; inset:0; display:grid; place-items:center; padding:15px; background:#101e21da; color:#cce1d8; font-size:13px; pointer-events:none; }
+#cloud-message { position:absolute; inset:0; display:grid; place-items:center; padding:15px; background:#101e21; color:#cce1d8; font-size:13px; pointer-events:none; }
 #cloud-panel .panel-footer { flex-wrap:wrap; min-height:44px; gap:6px; }
 #cloud-stats { color:#335b47; font-variant-numeric:tabular-nums; }
 @media(max-width:720px) { .cloud-toolbar .controls { margin-left:0; } .cloud-stage { height:320px; } }

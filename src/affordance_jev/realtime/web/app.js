@@ -33,6 +33,7 @@ function markDirty(value = true) {
   text('dirty-state', value ? '有未应用的修改' : '设置已应用');
   document.querySelectorAll('.apply-settings').forEach(b => { b.disabled = !initialized || applying; });
   $('direct-object').disabled = !initialized || applying || !defaults?.supports_direct_object;
+  $('fridge-door-preset').disabled = $('direct-object').disabled;
 }
 function fill(settings) {
   for (const key of ['object', 'action']) $(key).value = settings[key];
@@ -177,6 +178,7 @@ function render(data) {
     $('action-fields').hidden = direct;
     $('prompt-section').hidden = direct;
     text('result-title', direct ? '物体直出结果 · SAM 3' : '功能区域结果');
+    text('cloud-filter-label', direct ? '仅显示物体实例' : '仅显示可供性区域');
     text('model-description', direct ? 'SAM 3' : 'SAM 3、PartGLEE、Valen-4B');
     text('pipeline-description', direct ? 'SAM 3 按目标物体名称直接输出各个实例。'
       : 'SAM 3 定位目标物体，PartGLEE 分割部件，Valen-4B 判断哪些部件执行指定操作。');
@@ -233,6 +235,12 @@ function render(data) {
   text('error', errors.join('\n')); $('error').hidden = !errors.length;
 }
 document.querySelectorAll('.apply-settings').forEach(b => { b.onclick = apply; });
+$('fridge-door-preset').onclick = event => {
+  $('object').value = event.currentTarget.value;
+  $('direct-object').checked = true;
+  markDirty();
+  void apply();
+};
 $('direct-object').onchange = () => {
   if (!$('direct-object').checked && !$('action').value.trim()) $('action').value = defaults.action;
   markDirty();

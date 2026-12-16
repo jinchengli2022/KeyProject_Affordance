@@ -23,7 +23,11 @@
       <section id="query-section">
         <span class="eyebrow">查询设置</span><h2>物体与操作</h2>
         <p class="hint">初始值仅为示例，可按当前物体修改。修改后点击“应用设置”。</p>
-        <label for="object">目标物体名称</label><input id="object" maxlength="120" placeholder="例如 bottle / cup / knife">
+        <div class="object-heading">
+          <label for="object">目标物体名称</label>
+          <button id="fridge-door-preset" class="secondary" value="refrigerator door" title="填入 refrigerator door 并应用 SAM 3 直出" disabled>冰箱门直出</button>
+        </div>
+        <input id="object" maxlength="120" placeholder="例如 bottle / cup / knife">
         <label class="mode-toggle"><input type="checkbox" role="switch" id="direct-object" disabled>按物体名称直出（SAM 3）</label>
         <div id="action-fields">
         <label for="preset" id="preset-label">操作名称参考项</label><select id="preset"><option value="">自定义</option></select>
@@ -68,12 +72,19 @@
             <button data-cloud="result" class="active" aria-pressed="true">跟随结果</button>
             <button data-cloud="live" aria-pressed="false">实时点云</button>
           </div>
-          <select id="cloud-color" aria-label="点云着色">
-            <option value="1">识别叠加</option><option value="2">仅识别区域</option><option value="0">RGB 原色</option>
+          <label class="mode-toggle" id="cloud-filter">
+            <input type="checkbox" role="switch" id="cloud-region-only" checked>
+            <span id="cloud-filter-label">仅显示可供性区域</span>
+          </label>
+          <label class="mode-toggle" id="cloud-preview" title="在识别区域内估算缺失深度并加密显示，下载仅含实测点">
+            <input type="checkbox" role="switch" id="cloud-dense" checked>稠密预览
+          </label>
+          <select id="cloud-color" aria-label="点云着色" hidden>
+            <option value="overlay">识别叠加</option><option value="rgb">RGB 原色</option>
           </select>
           <div class="controls">
             <button id="cloud-reset" class="secondary">复位视角</button>
-            <button id="cloud-ply" class="secondary" disabled>下载 PLY</button>
+            <button id="cloud-ply" class="secondary" disabled>下载实测 PLY</button>
           </div>
         </div>
         <div class="cloud-stage">
