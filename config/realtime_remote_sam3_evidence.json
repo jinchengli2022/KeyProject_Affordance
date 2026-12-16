@@ -1,0 +1,51 @@
+{
+  "protocol": "realtime_rgb_sam3_foreground_direct_role",
+  "vocabulary": {
+    "objects": [
+      "object"
+    ],
+    "parts": [
+      "part"
+    ]
+  },
+  "foreground": {
+    "crop_padding_fraction": 0.1,
+    "background_rgb": 127
+  },
+  "foreground_selector": {
+    "method": "sam3",
+    "no_target": "empty_prediction"
+  },
+  "partition": {
+    "max_regions": 6,
+    "minimum_quality": 0.02,
+    "minimum_component_pixels": 64,
+    "minimum_component_fraction": 0.03,
+    "whole_object_fraction": null,
+    "specificity_exponent": 0.5
+  },
+  "valen": {
+    "attn_implementation": "sdpa"
+  },
+  "functional_method": "direct_role",
+  "acceleration": {
+    "opencv_threads": 1,
+    "cache_text": true,
+    "backbone_amp": "fp16"
+  },
+  "function_batch_size": 4,
+  "function_threshold": 0.5,
+  "visualization": {
+    "function_color_rgb": [
+      168,
+      85,
+      247
+    ]
+  },
+  "sam3": {
+    "threshold": 0.5,
+    "mask_threshold": 0.5,
+    "selection": "highest_score",
+    "dtype": "float32"
+  }
+}

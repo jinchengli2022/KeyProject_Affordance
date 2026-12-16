@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SAM 3 · 实时功能区域</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div><span class="eyebrow">AFFORDANCEJEV / LIVE</span><h1>实时物体与功能区域识别</h1></div>
+    <div class="connection"><span id="model-dot" class="dot"></span><span id="model-status">等待服务状态</span></div>
+  </header>
+  <main>
+    <aside>
+      <section>
+        <span class="eyebrow">图像来源</span><h2 id="source-title">远程相机</h2>
+        <p class="connection"><span id="camera-dot" class="dot"></span><span id="camera-status">等待相机</span></p>
+        <dl class="device"><dt>相机</dt><dd id="device-name">—</dd><dt id="serial-label">序列号</dt><dd id="serial">—</dd>
+          <dt>分辨率</dt><dd id="resolution">—</dd><dt>模型</dt><dd id="model-description">SAM 3、PartGLEE、Valen-4B</dd></dl>
+      </section>
+      <section id="query-section">
+        <span class="eyebrow">查询设置</span><h2>物体与操作</h2>
+        <p class="hint">初始值仅为示例，可按当前物体修改。修改后点击“应用设置”。</p>
+        <label for="object">目标物体名称</label><input id="object" maxlength="120" placeholder="例如 bottle / cup / knife">
+        <label class="mode-toggle"><input type="checkbox" role="switch" id="direct-object" disabled>按物体名称直出（SAM 3）</label>
+        <div id="action-fields">
+        <label for="preset" id="preset-label">操作名称参考项</label><select id="preset"><option value="">自定义</option></select>
+        <label for="action">操作名称</label><input id="action" maxlength="80" placeholder="例如 grasp / open">
+        </div>
+        <button id="apply-query" class="primary apply-settings" disabled>应用设置</button>
+        <p class="dirty-state" id="dirty-state" aria-live="polite">正在读取设置…</p>
+      </section>
+      <section class="how-it-works">
+        <h3>推理流程</h3>
+        <p id="pipeline-description">SAM 3 定位目标物体，PartGLEE 分割部件，Valen-4B 判断哪些部件执行指定操作。</p>
+        <p id="pipeline-inputs">按原图尺寸合并选中的部件。未找到目标时输出空 mask。</p>
+      </section>
+    </aside>
+    <div class="workspace">
+      <div class="actionbar">
+        <div><span class="eyebrow">当前已应用的任务</span><h2 id="task-title">等待配置</h2><p id="task-status" aria-live="polite">正在连接相机并加载模型…</p></div>
+        <div class="controls"><button id="run" class="primary" disabled>开始自动推理</button><button id="once" class="secondary" disabled>单次推理</button></div>
+      </div>
+      <div class="recording-controls">
+        <label class="record-toggle"><input id="record" type="checkbox" disabled>开启记录</label>
+        <span id="record-status">记录未开启</span>
+      </div>
+      <div class="comparison">
+        <section class="panel">
+          <div class="panel-title"><h3><span class="live-label">LIVE</span> 实时 RGB</h3><span id="live-frame">等待画面</span></div>
+          <div class="media"><img id="live" src="/api/live.mjpg" alt="远程相机实时 RGB"><div id="live-placeholder" class="placeholder">等待 RGB 图像…</div></div>
+          <div class="panel-footer"><span>独立预览 · 始终读取最新帧</span><span id="jpeg-size">—</span></div>
+        </section>
+        <section class="panel">
+          <div class="panel-title"><h3 id="result-title">功能区域结果</h3><span id="result-frame">尚无结果</span></div>
+          <div class="media"><img id="result" alt="当前推理帧的分割结果" hidden><div id="result-placeholder" class="placeholder">等待首次推理完成</div><span id="result-badge" class="result-badge" hidden>对应推理输入帧</span></div>
+          <div class="panel-footer"><div class="view-options" role="group" aria-label="结果视图">
+            <button data-view="overlay_url" class="active">功能叠加</button><button data-view="foreground_url">前景</button><button data-view="mask_url">mask</button><button data-view="rgb_url">对应 RGB</button>
+          </div><span class="legend"><i></i><span id="legend-action">功能</span></span></div>
+        </section>
+      </div>
+      <details class="panel" id="cloud-panel" hidden open>
+        <summary><strong>3D 点云</strong><span id="cloud-frame"></span></summary>
+        <div class="cloud-toolbar">
+          <div class="view-options" role="group" aria-label="点云来源">
+            <button data-cloud="result" class="active" aria-pressed="true">跟随结果</button>
+            <button data-cloud="live" aria-pressed="false">实时点云</button>
+          </div>
+          <select id="cloud-color" aria-label="点云着色">
+            <option value="1">识别叠加</option><option value="2">仅识别区域</option><option value="0">RGB 原色</option>
+          </select>
+          <div class="controls">
+            <button id="cloud-reset" class="secondary">复位视角</button>
+            <button id="cloud-ply" class="secondary" disabled>下载 PLY</button>
+          </div>
+        </div>
+        <div class="cloud-stage">
+          <canvas id="cloud" aria-label="相机光学坐标系下的彩色点云"></canvas>
+          <div id="cloud-message" role="status">等待配对深度图…</div>
+        </div>
+        <div class="panel-footer">
+          <span id="cloud-stats"></span>
+          <span>拖动旋转 · 滚轮或双指缩放 · 右键拖动平移</span>
+        </div>
+      </details>
+      <div class="metrics">
+        <div><span>预览接收帧率</span><strong id="fps">—</strong></div>
+        <div><span>自动推理帧率</span><strong id="inference-fps">—</strong><small id="inference-count">自动推理未开启</small></div>
+        <div><span>结果显示帧率</span><strong id="display-fps">—</strong><small id="display-count">自动推理未开启</small></div>
+        <div><span>图像传输带宽</span><strong id="bandwidth">—</strong></div>
+        <div><span>本次推理耗时</span><strong id="inference-time">—</strong></div><div><span>结果输入距现在</span><strong id="result-age">—</strong></div>
+      </div>
+      <p class="hint">推理帧率统计后端完成结果；显示帧率统计本页实际更新的结果。右侧 mask 始终叠加在其实际输入帧上。首次推理含预热；耗时不含模型加载和 SSH 传输。</p>
+      <div id="error" class="error" role="alert" hidden></div>
+      <div class="result-toolbar">
+        <p id="result-description">输入 RGB、物体名称和操作名称。</p>
+        <div class="controls"><a id="download-mask" class="button secondary" hidden download="mask.png">下载 mask</a><a id="download-depth" class="button secondary" hidden download="depth.png">下载深度 PNG</a><button id="save" class="secondary" disabled>保存本次结果</button></div>
+      </div>
+      <div id="instance-downloads" class="controls" hidden></div>
+      <p id="notice" class="notice" role="status" hidden></p>
+      <section class="prompt-section" id="prompt-section">
+        <div class="prompt-heading"><div><h2>Valen prompt</h2><p class="hint" id="prompt-hint">默认模板可直接使用。{object} 为物体，{action} 为操作，{region_id} 为当前候选编号。</p></div>
+          <button id="reset-prompts" class="secondary" disabled>恢复默认模板</button></div>
+        <div class="prompt-grid">
+          <div><label for="function_context">功能判断提示词</label><textarea id="function_context" data-prompt rows="10" maxlength="6000" spellcheck="false"></textarea>
+            <p class="hint" id="function-hint">每个部件使用 RGB 裁剪、编号候选图和质心点图判断。</p></div>
+        </div>
+        <details class="advanced"><summary>编辑功能判断命题和质心说明</summary>
+          <div class="prompt-grid">
+            <div>
+              <label for="function_point">第三张图与质心说明</label><textarea id="function_point" data-prompt rows="4" maxlength="6000"></textarea>
+              <label for="function_question">功能判断问题</label><textarea id="function_question" data-prompt rows="3" maxlength="6000"></textarea>
+            </div>
+          </div>
+        </details>
+        <div class="prompt-actions"><button class="primary apply-settings" disabled>应用设置</button><span class="hint" id="prompt-apply-hint">点击应用后，下次推理使用新模板。</span></div>
+      </section>
+      <details id="logs" class="diagnostics"><summary>运行日志</summary>
+        <button id="copy-log" class="secondary">复制日志</button>
+        <span id="log-notice" role="status"></span>
+        <pre id="log-output">等待日志…</pre>
+      </details>
+      <details id="diagnostics" class="diagnostics"><summary>查看本次实际 prompt、判断概率及耗时</summary>
+        <button id="load-details" class="secondary" disabled>读取当前显示的结果详情</button><pre id="result-details">尚无结果</pre>
+      </details>
+    </div>
+  </main>
+  <script src="/pointcloud.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
