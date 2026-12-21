@@ -49,12 +49,7 @@ class Frame:
 class Runtime:
     def __init__(self, args, config, defaults, camera=None):
         self.args, self.config, self.defaults, self.camera = args, config, defaults, camera
-        if args.source_image:
-            self.source = "image"
-        elif getattr(args, "realman_head", False):
-            self.source = "realman-head-rgbd"
-        else:
-            self.source = "tcp-over-ssh" if getattr(args, "camera_tcp_port", None) else "ssh"
+        self.source = "image" if args.source_image else args.camera_source
         self.foreground = config["foreground_selector"]["method"]
         self.foreground_name = {"sam3": "SAM 3", "yoloe": "YOLOE"}[self.foreground]
         self.function_method = config["functional_method"]
@@ -84,7 +79,7 @@ class Runtime:
         self.threads = []
         self.session = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ_") + uuid.uuid4().hex[:6]
         self.recording = bool(getattr(args, "record", False))
-        self.record_dir = Path(getattr(args, "record_dir", PROJECT / "data/realsense_sam3")) / self.session
+        self.record_dir = Path(getattr(args, "record_dir", PROJECT / "data/realman_head_rgbd")) / self.session
         self.inference_count = self.recorded_count = 0
         self.record_error = self.last_record_path = None
 
