@@ -9,7 +9,7 @@ window.pointCloud = (() => {
   const dense = el('cloud-dense');
   const message = el('cloud-message'), download = el('cloud-ply');
   const rgb = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
-  let camera, shown, source = 'result', request, current, renderer;
+  let source = 'result', current, renderer;
   let yaw, pitch, zoom, panX, panY, sceneDepth;
   const pointers = new Map();
 
@@ -63,7 +63,8 @@ window.pointCloud = (() => {
     const labels = palette.length ? new Uint8Array(buffer, offset + 2*n, n) : null;
     const region = labels && cleanRegion(labels, depth, info);
     const jpeg = new Uint8Array(buffer, offset + 2*n + (labels ? n : 0));
-    const bitmap = await createImageBitmap(new Blob([jpeg], {type: 'image/jpeg'}));
+    const image = new Blob([jpeg], {type: 'image/jpeg'});
+    const bitmap = await createImageBitmap(image);
     if (bitmap.width !== width || bitmap.height !== height) {
       bitmap.close();
       throw new Error('RGB 与深度图分辨率不一致');
@@ -91,7 +92,7 @@ window.pointCloud = (() => {
       count++;
     }
     distances.sort((a, b) => a-b);
-    return {info, count, selected, ids, xyz, colors, center: distances[Math.floor(distances.length/2)],
+    return {info, image, count, selected, ids, xyz, colors, center: distances[Math.floor(distances.length/2)],
       region: region && {...region, depth, labels, rgba: pixels}};
   }
 
@@ -380,36 +381,11 @@ window.pointCloud = (() => {
   }
 
   function clear(reason) {
-    request?.abort();
-    request = current = null;
+    current = null;
     message.hidden = false;
     message.textContent = reason;
     download.disabled = true;
     el('cloud-stats').textContent = el('cloud-frame').textContent = '';
-  }
-
-  async function refresh() {
-    if (panel.hidden || !panel.open || document.hidden || request) return;
-    const live = source === 'live';
-    if (live && !camera?.connected) return clear('等待相机连接…');
-    if (!live && !shown?.cloud_url) return clear('等待推理结果，或切换到实时点云');
-    const key = live ? 'live-' + camera.sequence : shown.cloud_url;
-    if (current?.key === key) return;
-    const controller = new AbortController();
-    request = controller;
-    try {
-      const response = await fetch(live ? '/api/live/cloud.bin' : shown.cloud_url, {signal: controller.signal});
-      if (!response.ok) throw new Error((await response.json()).error);
-      const cloud = await decode(await response.arrayBuffer());
-      if (request !== controller) return;
-      current = {...cloud, key: live ? 'live-' + cloud.info.sequence : key};
-      display();
-    } catch (error) {
-      if (request !== controller) return;
-      clear(error.message);
-    } finally {
-      if (request === controller) request = null;
-    }
   }
 
   download.onclick = () => {
@@ -475,32 +451,32 @@ window.pointCloud = (() => {
   };
   color.onchange = () => { if (current) display(); };
   const choices = document.querySelectorAll('[data-cloud]');
-  for (const button of choices) button.onclick = () => {
-    source = button.dataset.cloud;
+  function select(next) {
+    if (source === next) return;
+    source = next;
     for (const b of choices) {
-      b.classList.toggle('active', button === b);
-      b.setAttribute('aria-pressed', String(button === b));
+      b.classList.toggle('active', b.dataset.cloud === source);
+      b.setAttribute('aria-pressed', b.dataset.cloud === source);
     }
     updateControls();
     clear('读取点云…');
     fitView();
-    void refresh();
+  }
+  for (const button of choices) button.onclick = () => {
+    select(button.dataset.cloud);
+    window.frameViewer.cloudChanged(source);
   };
   panel.ontoggle = () => {
-    if (panel.open) { draw(); void refresh(); }
-    else clear('读取点云…');
+    clear('读取点云…');
+    // <details open> can emit its initial toggle before frames.js has loaded.
+    window.frameViewer?.cloudChanged(source);
   };
   return {
-    update(device, result) {
-      camera = device;
-      panel.hidden = camera.source !== 'realman-head-rgbd';
-      if (panel.hidden) return;
-      if (source === 'result' && shown && shown.revision !== result?.revision) {
-        clear('等待新结果…');
-        reset();
-      }
-      shown = result;
-      void refresh();
+    decode, select, clear, reset,
+    wants: kind => !panel.hidden && panel.open && source === kind,
+    present(cloud) {
+      current = cloud;
+      display();
     }
   };
 })();

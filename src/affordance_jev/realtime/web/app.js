@@ -2,8 +2,7 @@
 const $ = id => document.getElementById(id);
 const promptFields = [...document.querySelectorAll('[data-prompt]')].map(el => el.id);
 let status = null, defaults = null, initialized = false, dirty = false;
-let shown = null, requestedId = null, view = 'overlay_url';
-let imageGeneration = 0, pendingImage = null, imageLoading = false, imageAbort = null, shownUrl = null;
+let shown = null, view = 'overlay_url';
 let displayActive = false, displayStarted = 0, displayTimes = [], displayCount = 0, displayLastId = null, displayEpoch = 0;
 let applying = false, detailsId = null;
 let recordingPending = false;
@@ -18,12 +17,6 @@ function renderDisplayStats() {
   const seconds = Math.min(10, (now - displayStarted) / 1000);
   text('display-fps', displayActive ? `${(seconds > 0 ? displayTimes.length / seconds : 0).toFixed(2)} FPS` : '—');
   text('display-count', document.hidden ? '页面在后台' : !displayActive ? '自动推理未开启' : `近 10 秒 · 本页 ${displayCount} 帧`);
-}
-function invalidateImages() {
-  imageGeneration++;
-  pendingImage = null;
-  imageAbort?.abort();
-  requestedId = null;
 }
 function text(id, value) { $(id).textContent = value; }
 function state(id, online) { $(id).className = `dot ${online ? 'online' : 'offline'}`; }
@@ -78,10 +71,7 @@ async function apply() {
   finally { applying = false; markDirty(dirty); }
 }
 function clearResult() {
-  shown = null; invalidateImages();
-  $('result').removeAttribute('src');
-  if (shownUrl) URL.revokeObjectURL(shownUrl);
-  shownUrl = null;
+  shown = null;
   $('result').hidden = true; $('result-badge').hidden = true; $('result-placeholder').hidden = false;
   $('save').disabled = true; $('load-details').disabled = true; $('download-mask').hidden = true;
   $('download-depth').hidden = true;
@@ -90,79 +80,43 @@ function clearResult() {
   text('result-description', '等待当前设置的识别结果。');
   text('result-details', '尚无结果');
 }
-function showResult(result) {
-  requestedId = result.id;
-  // Finish the current image; keep only the newest waiting result.
-  pendingImage = {result, view, generation: imageGeneration, epoch: displayEpoch};
-  void loadNextImage();
-}
-async function loadNextImage() {
-  if (imageLoading || !pendingImage || document.hidden) return;
-  imageLoading = true;
-  const {result, view: requestedView, generation, epoch} = pendingImage;
-  pendingImage = null;
-  const controller = new AbortController();
-  imageAbort = controller;
-  const timeout = setTimeout(() => controller.abort(), 10000);
-  let url = null;
-  try {
-    const response = await fetch(result[requestedView], {cache: 'no-store', signal: controller.signal});
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    url = URL.createObjectURL(await response.blob());
-    const preload = new Image();
-    preload.src = url;
-    await preload.decode();
-    if (generation !== imageGeneration || requestedView !== view) return;
-    // Insert the decoded image itself, avoiding a second HTTP image request.
-    preload.id = 'result'; preload.alt = $('result').alt;
-    $('result').replaceWith(preload);
-    if (shownUrl) URL.revokeObjectURL(shownUrl);
-    shownUrl = url; url = null;
-    shown = result;
-    window.pointCloud?.update(status.camera, shown);
-    $('result-placeholder').hidden = true; $('result-badge').hidden = false;
-    text('result-frame', `输入帧 #${result.sequence}`);
-    const direct = result.result_mode.endsWith('_direct');
-    document.querySelector('.legend').hidden = direct;
-    text('inference-time', `${result.seconds.toFixed(3)} s`);
-    text('result-age', `${result.age_seconds.toFixed(1)} s`);
-    $('download-mask').href = result.mask_url; $('download-mask').hidden = false;
-    text('download-mask', direct ? '下载合并掩膜' : '下载功能掩膜');
-    $('instance-downloads').hidden = !direct;
-    if (direct) {
-      text('result-description', `${result.object} · ${result.instances.length} 个物体实例 · 按图像从上到下编号`);
-      $('instance-downloads').replaceChildren(...result.instances.map(instance => {
-        const link = document.createElement('a');
-        link.className = 'button secondary'; link.href = instance.url; link.download = instance.file;
-        link.textContent = `下载 #${instance.id} 掩膜`;
-        return link;
-      }));
-    } else {
-      text('legend-action', result.action);
-      document.querySelector('.legend i').style.backgroundColor = `rgb(${(result.function_color_rgb || [255, 60, 40]).join(',')})`;
-      text('result-description', `${result.object} / ${result.action} · ${result.mask_pixels.toLocaleString()} px · 选中 ${result.selected_parts}/${result.part_candidates} 个部件`);
-    }
-    $('download-depth').hidden = !result.depth_url;
-    if (result.depth_url) $('download-depth').href = result.depth_url;
-    $('save').disabled = false; $('load-details').disabled = false;
-    // Allow a browser paint before counting. View switches do not add a frame.
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    if (generation === imageGeneration && epoch === displayEpoch && displayActive &&
-        !document.hidden && !result.error && displayLastId !== result.id) {
-      displayTimes.push(performance.now()); displayCount++; displayLastId = result.id;
-      renderDisplayStats();
-    }
-  } catch (error) {
-    if (generation === imageGeneration && requestedId === result.id && !pendingImage) requestedId = null;
-  } finally {
-    clearTimeout(timeout);
-    if (url) URL.revokeObjectURL(url);
-    if (imageAbort === controller) imageAbort = null;
-    imageLoading = false;
-    void loadNextImage();
+window.frameViewer.onResult = result => {
+  shown = result;
+  $('result-placeholder').hidden = true; $('result-badge').hidden = false;
+  text('result-frame', `输入帧 #${result.sequence}`);
+  const direct = result.result_mode.endsWith('_direct');
+  document.querySelector('.legend').hidden = direct;
+  $('download-mask').href = result.mask_url; $('download-mask').hidden = false;
+  text('download-mask', direct ? '下载合并掩膜' : '下载功能掩膜');
+  $('instance-downloads').hidden = !direct;
+  if (direct) {
+    text('result-description', `${result.object} · ${result.instances.length} 个物体实例 · 按图像从上到下编号`);
+    $('instance-downloads').replaceChildren(...result.instances.map(instance => {
+      const link = document.createElement('a');
+      link.className = 'button secondary'; link.href = instance.url; link.download = instance.file;
+      link.textContent = `下载 #${instance.id} 掩膜`;
+      return link;
+    }));
+  } else {
+    text('legend-action', result.action);
+    document.querySelector('.legend i').style.backgroundColor = `rgb(${(result.function_color_rgb || [255, 60, 40]).join(',')})`;
+    text('result-description', `${result.object} / ${result.action} · ${result.mask_pixels.toLocaleString()} px · 选中 ${result.selected_parts}/${result.part_candidates} 个部件`);
   }
-}
-function render(data) {
+  $('download-depth').hidden = !result.depth_url;
+  if (result.depth_url) $('download-depth').href = result.depth_url;
+  $('save').disabled = false; $('load-details').disabled = false;
+};
+window.frameViewer.onPaint = (result, epoch) => {
+  if (epoch === displayEpoch && displayActive && !document.hidden && !result.error && displayLastId !== result.id) {
+    displayTimes.push(performance.now());
+    displayCount++;
+    displayLastId = result.id;
+    renderDisplayStats();
+  }
+};
+function render(data, sampleAt = performance.now()) {
+  if (status && data.session !== status.session) status = null;
+  data.sampleAt = sampleAt;
   if (!recordingPending) {
     $('record').checked = !!data.recording?.enabled;
     $('record').disabled = false;
@@ -203,14 +157,11 @@ function render(data) {
   state('camera-dot', camera.connected); state('model-dot', model.state === 'ready');
   text('camera-status', camera.connected ? (camera.source === 'image' ? '本地 RGB 检查模式' : '相机已连接') : '等待相机 / 连接中断');
   text('model-status', model.state === 'error' ? '模型加载失败' : model.message);
-  $('live-placeholder').hidden = camera.connected;
-  text('live-frame', camera.connected ? `帧 #${camera.sequence}` : '等待画面');
   text('fps', `${camera.fps.toFixed(1)} FPS`); text('bandwidth', `${camera.mbps.toFixed(2)} Mbps`);
   const auto = data.auto_inference;
   text('inference-fps', data.running && auto ? `${auto.fps.toFixed(2)} FPS` : '—');
   text('inference-count', !auto ? '重启服务以启用统计' : !data.running ? '自动推理未开启' :
     !auto.elapsed_seconds ? '等待开始推理' : `近 ${auto.window_seconds} 秒 · 本轮 ${auto.completed} 帧`);
-  text('jpeg-size', `${camera.jpeg_kb.toFixed(0)} KB / 帧`);
   if (camera.device) {
     text('device-name', camera.device.name);
     text('serial', robot ? camera.device.color_info.frame_id : camera.device.serial);
@@ -220,20 +171,16 @@ function render(data) {
   text('run', data.running ? '暂停自动推理' : '开始自动推理');
   $('run').disabled = model.state === 'error';
   $('once').disabled = model.state !== 'ready' || !camera.connected || !!data.busy || data.pending_once;
-  let task = data.running ? '自动推理 · 每次读取最新帧' : '自动推理已暂停 · RGB 预览继续';
+  let task = data.running ? '自动推理 · 每次读取最新帧' : '自动推理已暂停 · 可切换实时预览';
   if (model.state === 'loading') task = model.message;
   else if (model.state === 'error') task = '请检查页面错误及运行日志';
   else if (data.busy) task = `正在推理帧 #${data.busy.sequence} · ${data.busy.elapsed_seconds.toFixed(1)} s${data.running ? '' : '（完成后暂停）'}`;
   else if (!camera.connected) task = '等待相机恢复后再读取新帧';
   else if (camera.source === 'image' && result) task = '本地图片检查完成；可修改设置或点击单次推理';
   text('task-status', task);
-  if (!result) clearResult();
-  else {
-    if (result.id !== requestedId) showResult(result);
-    if (shown?.id === result.id) text('result-age', `${result.age_seconds.toFixed(1)} s`);
-  }
+  if (!result && shown) clearResult();
+  window.frameViewer.update(data, view, displayEpoch);
   const errors = [model.error, camera.error, result?.error, recording?.error, data.history_error].filter(Boolean);
-  window.pointCloud?.update(camera, shown);
   text('error', errors.join('\n')); $('error').hidden = !errors.length;
 }
 document.querySelectorAll('.apply-settings').forEach(b => { b.onclick = apply; });
@@ -277,13 +224,12 @@ $('record').onchange = async () => {
 };
 function selectView(next) {
   view = next;
-  invalidateImages();
   document.querySelectorAll('[data-view]').forEach(button => button.classList.toggle('active', button.dataset.view === view));
 }
 document.querySelectorAll('[data-view]').forEach(button => {
   button.onclick = () => {
     selectView(button.dataset.view);
-    if (status?.result || shown) showResult(status?.result || shown);
+    if (status) window.frameViewer.update(status, view, displayEpoch);
   };
 });
 $('save').onclick = async () => {
@@ -313,11 +259,9 @@ $('load-details').onclick = async () => {
     }, null, 2));
   } catch (error) { notice(error.message); }
 };
-$('live').onerror = () => { setTimeout(() => { $('live').src = `/api/live.mjpg?t=${Date.now()}`; }, 2000); };
 document.addEventListener('visibilitychange', () => {
   resetDisplayStats(!!status?.running && !document.hidden);
   renderDisplayStats();
-  if (!document.hidden) void loadNextImage();
 });
 let logLines = [], logTimer;
 function filterLogs() {
@@ -383,9 +327,10 @@ async function poll() {
       }
       $('reset-prompts').disabled = false;
     }
+    const sent = performance.now();
     const response = await fetch('/api/status', {cache: 'no-store'});
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    render(await response.json());
+    render(await response.json(), (sent + performance.now()) / 2);
     connected = true;
   } catch (error) {
     text('model-status', '网页服务连接中断'); state('model-dot', false); state('camera-dot', false);

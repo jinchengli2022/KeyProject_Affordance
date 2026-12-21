@@ -1,7 +1,9 @@
 """Run on a staged RealMan checkout via SSH stdin. Only subscribe to the camera."""
 import argparse
+import gzip
 import json
 from pathlib import Path
+import struct
 import subprocess
 import time
 from urllib.error import URLError
@@ -51,7 +53,8 @@ def check_live(script, port):
             if status["model"]["state"] == "error":
                 raise RuntimeError(status["model"]["error"])
             if status["camera"]["connected"] and not requested:
-                assert read("/") and read("/api/live/cloud.bin")
+                assert b'frame' in read("/") and read("/frames.js") and read("/timeline.js")
+                assert read("/api/live.jpg").startswith(b"\xff\xd8") and read("/api/live/cloud.bin")
                 with urlopen(Request(f"http://127.0.0.1:{port}/api/control", data=b'{"mode":"once"}',
                                      headers={"Content-Type": "application/json"}), timeout=5) as response:
                     response.read()
@@ -62,7 +65,15 @@ def check_live(script, port):
                 if result["error"]:
                     raise RuntimeError(result["error"])
                 assert read(result["mask_url"]).startswith(b"\x89PNG")
-                assert read(f"/api/result/{result['id']}/cloud.bin")
+                packet = gzip.decompress(read(result["cloud_url"]))
+                offset = 4 + struct.unpack_from("<I", packet)[0]
+                info = json.loads(packet[4:offset])
+                assert info["sequence"] == result["sequence"]
+                count = info["width"] * info["height"]
+                assert packet[offset+3*count:] == read(result["rgb_url"])
+                assert sum(packet[offset+2*count:offset+3*count]) == result["mask_pixels"]
+                assert 0 <= result["inference_start_seconds"] <= result["latency_seconds"]
+                print("点云内嵌 RGB、标签及帧号一致", info["sequence"], flush=True)
                 print("实时 RGB-D", result["sequence"], result["mask_pixels"], result["forward_calls"], flush=True)
                 assert b'open-history' in read("/") and read("/history.js")
                 entry = json.loads(read("/api/history"))["items"][0]
