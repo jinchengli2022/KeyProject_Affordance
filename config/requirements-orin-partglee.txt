@@ -1,5 +1,5 @@
-# RealMan AGX Orin, JetPack R36.4.4, CUDA 12.6, Python 3.10.22.
-# Install Jetson CUDA builds of torch and torchvision first. Do not substitute CPU wheels.
+# RealMan AGX Orin, L4T R36.4.4, CUDA 12.6, Python 3.10.22.
+# Install the Jetson CUDA build of torch first. The torchvision wheel below provides CUDA NMS.
 absl-py==2.5.1
 antlr4-python3-runtime==4.9.3
 certifi==2026.11.20
@@ -58,7 +58,7 @@ termcolor==3.3.0
 timm==0.9.16
 tokenizers==0.15.2
 torch==2.8.0
-torchvision==0.23.0
+torchvision @ https://pypi.jetson-ai-lab.io/jp6/cu126/+f/907/c4c1933789645/torchvision-0.23.0-cp310-cp310-linux_aarch64.whl#sha256=907c4c1933789645ebb20dd9181d40f8647978e6bd30086ae7b01febb937d2d1
 tqdm==4.70.2
 transformers==4.36.0
 typing_extensions==4.16.0

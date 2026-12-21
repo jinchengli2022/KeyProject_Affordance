@@ -23,7 +23,7 @@ git ls-tree -r --name-only "$candidate" scripts
 当前设备为 `realman@100.112.198.97`，正式目录为 `~/ke2/affordance`。该路径经 `~/ke2` 指向 NVMe。首次部署先在空目录准备候选，复测完成后再登记 Git 分支。后续更新在同一 NVMe 分区的独立目录验证。不要让候选与在用的推理进程争用设备内存和相机。
 
 - 将[模型目录](setup.md#模型文件)和 [YOLOE 离线文件](setup.md#离线权重与导出)放入 `model/`。本机已有校验清单，在项目根目录执行 `sha256sum -c .runtime/models.sha256`。
-- 为 `.runtime/envs/partglee` 和 `.runtime/envs/valen-4b-sft` 各准备独立 Python 3.10.22 环境和 Jetson CUDA 版 PyTorch 2.8.0、torchvision 0.23.0。此次复制了设备上已验证支持 SM 8.7 的包，未改其他项目环境。两个环境依赖清单分别见 `config/requirements-orin-partglee.txt` 和 `config/requirements-orin-valen-4b-sft.txt`。优化版的 Valen 语言模型使用 CUDA Graph。该环境需包含清单中的 flash-linear-attention、fla-core 和 Triton，否则 Qwen3.5 可能在图捕获时触发 CPU 到 GPU 的张量复制。用各环境的 `python -m pip check` 验证依赖。
+- 为 `.runtime/envs/partglee` 和 `.runtime/envs/valen-4b-sft` 各准备独立 Python 3.10.22 环境和 Jetson CUDA 版 PyTorch 2.8.0、torchvision 0.23.0。PyTorch 来自设备上已验证支持 SM 8.7 的安装副本。torchvision 使用清单指定的 Jetson CUDA wheel，已核对 SHA-256。同版本的 CPU wheel 无法运行 YOLOE 的 CUDA NMS。两个环境依赖清单分别见 `config/requirements-orin-partglee.txt` 和 `config/requirements-orin-valen-4b-sft.txt`。优化版的 Valen 语言模型使用 CUDA Graph。该环境需包含清单中的 flash-linear-attention、fla-core 和 Triton，否则 Qwen3.5 可能在图捕获时触发 CPU 到 GPU 的张量复制。用各环境的 `python -m pip check` 验证依赖。
 - 将 CUDA 12.6 编译器和开发文件放在 `.runtime/cuda-12.6/`。保留设备驱动、系统 CUDA 运行库及设备已配置的 `/rm_nvme/recordings/cuda-runtime-12.6`。按[机器人环境](setup.md#机器人环境)编译两个 ARM64 扩展。仅代码更新、依赖兼容时，候选目录可链接已有的 `.runtime` 与 `model`，复制同版本的两个扩展。变更 CUDA、PyTorch 或扩展源码后在独立环境重编译。
 - 系统 Python 在独立进程中加载 ROS 2 Humble 和机器人工作区。订阅 `/head_wide_cam` 的 JPEG、16UC1 深度与相机内参。推理程序仅读取话题，退出后关闭订阅。无需修改系统服务或设置开机自启。
 

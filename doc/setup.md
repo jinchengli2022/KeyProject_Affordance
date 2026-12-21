@@ -226,7 +226,7 @@ python src/affordance_jev/realtime/export_yoloe.py model/yoloe/yoloe-11l-seg.pt 
 | `.runtime/cuda-12.6/` | 项目私有的 nvcc 和 CUDA 开发文件，结合设备已有的驱动和 CUDA 运行库使用 |
 | `.runtime/home/`、`.runtime/tmp/`、`.runtime/logs/` | 进程私有 HOME、临时文件和部署日志 |
 
-两个环境的包版本见 [PartGLEE](../config/requirements-orin-partglee.txt) 和 [Valen 与前景模型](../config/requirements-orin-valen-4b-sft.txt)。先准备 Jetson CUDA 版 torch 和 torchvision，再安装匹配清单中的依赖。新机使用独立的本地副本。系统 Python 只用于相机进程。重建步骤和真机验收见[真机发布](robot-release.md)。
+两个环境的包版本见 [PartGLEE](../config/requirements-orin-partglee.txt) 和 [Valen 与前景模型](../config/requirements-orin-valen-4b-sft.txt)。先准备 Jetson CUDA 版 torch，再安装匹配清单中的依赖。清单固定了带 CUDA NMS 的 torchvision wheel。新机使用独立的本地副本。系统 Python 只用于相机进程。重建步骤和真机验收见[真机发布](robot-release.md)。
 
 核对权重、重编译两个扩展时在机器人执行以下命令。
 
