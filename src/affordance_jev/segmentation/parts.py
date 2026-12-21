@@ -29,9 +29,10 @@ def parts(model, rgb, foreground, config):
         }
     crop = padded_bbox(foreground, config["foreground"]["crop_padding_fraction"])
     x0, y0, x1, y1 = crop
-    arr = np.array(rgb)
-    arr[~foreground] = config["foreground"]["background_rgb"]
-    input_crop = Image.fromarray(arr).crop(crop)
+    image = rgb.crop(crop)
+    arr = np.array(image)
+    arr[~foreground[y0:y1, x0:x1]] = config["foreground"]["background_rgb"]
+    input_crop = Image.fromarray(arr)
     raw, quality, _, forward = model.predict(input_crop)
     tick = time.perf_counter()
     local, sources, _ = partition(raw, quality, foreground[y0:y1, x0:x1], config["partition"])
@@ -45,7 +46,7 @@ def parts(model, rgb, foreground, config):
         {"id": i, "raw_id": s, "area": int(m.sum()), "quality": float(quality[s]), "bbox_xyxy": fast_bbox(m)}
         for i, (m, s) in enumerate(zip(selected, sources), 1)
     ]
-    numbered = overlay(rgb, selected).crop(crop)
+    numbered = overlay(image, local, label_size=max(12, min(22, rgb.width // 25)))
     return {
         "crop": crop,
         "masks": selected,

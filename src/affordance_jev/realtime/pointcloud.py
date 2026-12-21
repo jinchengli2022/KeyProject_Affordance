@@ -29,7 +29,7 @@ def cloud_packet(frame, item=None):
     palette = []
     if item is not None:
         prediction = item["prediction"]
-        if prediction["result_mode"] == "sam3_direct":
+        if prediction["result_mode"].endswith("_direct"):
             ids = np.zeros((height, width), dtype=np.uint8)
             for index, mask in enumerate(prediction.get("instance_masks", []), 1):
                 ids[mask] = index

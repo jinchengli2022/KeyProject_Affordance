@@ -48,5 +48,9 @@
     "function_point": "The third image is the unpainted RGB crop plus one red point at the arithmetic centroid of candidate {region_id}. Judge the visible functional part at that point; ignore the marker color. The point has not been projected into the mask.",
     "function_question": "The part indicated by the red point is where the {object} performs the operation \"{action}\" during use."
   },
+  "orin_prompts": {
+    "function_context": "The operation to perform using this {object} is \"{action}\". Identify the visible functional part. RGB and numbered parts:",
+    "function_point": "Judge the part at the red point (candidate {region_id})."
+  },
   "functional_method": "direct_role"
 }

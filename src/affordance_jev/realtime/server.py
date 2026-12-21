@@ -55,6 +55,8 @@ class Runtime:
             self.source = "realman-head-rgbd"
         else:
             self.source = "tcp-over-ssh" if getattr(args, "camera_tcp_port", None) else "ssh"
+        self.foreground = config["foreground_selector"]["method"]
+        self.foreground_name = {"sam3": "SAM 3", "yoloe": "YOLOE"}[self.foreground]
         self.function_method = config["functional_method"]
         if self.function_method != defaults["functional_method"]:
             raise ValueError("pipeline 与 prompt 配置的 functional_method 不一致")
@@ -174,7 +176,7 @@ class Runtime:
                     if record_this:
                         self.record_prediction(frame, image, prediction, revision, inference_id)
                     self.publish(frame, image, prediction, revision, auto_epoch)
-                    task = f"SAM 3 物体直出 · {settings['object']}" if settings["direct_object"] else f"{settings['object']} / {settings['action']}"
+                    task = f"{self.foreground_name} 物体直出 · {settings['object']}" if settings["direct_object"] else f"{settings['object']} / {settings['action']}"
                     self.log(f"帧 {frame.sequence} · {task} · "
                           f"{prediction['seconds']:.3f}s · {int(prediction['mask'].sum())} px")
                 except Exception as exc:
@@ -184,7 +186,7 @@ class Runtime:
                         "mask": np.zeros((image.height, image.width), bool),
                         "foreground": np.zeros((image.height, image.width), bool),
                         "settings": settings, "error": f"{type(exc).__name__}: {exc}",
-                        "result_mode": "sam3_direct" if settings["direct_object"] else "functional",
+                        "result_mode": f"{self.foreground}_direct" if settings["direct_object"] else "functional",
                         "seconds": time.monotonic() - started, "timing": {}, "requests": {},
                         "regions": [], "candidates": [], "foreground_decisions": [],
                         "function_decisions": [], "forward_calls": {},
@@ -216,7 +218,7 @@ class Runtime:
             "frame": frame, "image": image, "prediction": prediction,
             "mask": encode_image(Image.fromarray(mask.astype("uint8") * 255), "PNG"),
         }
-        if prediction["result_mode"] == "sam3_direct":
+        if prediction["result_mode"].endswith("_direct"):
             from ..visualization import overlay as numbered_overlay
             masks = prediction.get("instance_masks", [])
             colors = [INSTANCE_COLORS[i % len(INSTANCE_COLORS)] for i in range(len(masks))]
@@ -345,8 +347,9 @@ class Runtime:
                            "device": self.frame.metadata["camera"] if self.frame else None,
                            "source": self.source},
                 "model": {"state": self.model_state, "message": self.model_message,
-                          "error": self.model_error, "name": "SAM 3 物体直出" if self.settings["direct_object"]
-                          else "SAM 3 前景＋PartGLEE 部件＋Valen 功能"},
+                          "error": self.model_error, "foreground": self.foreground_name,
+                          "name": f"{self.foreground_name} 物体直出" if self.settings["direct_object"]
+                          else f"{self.foreground_name} 前景＋PartGLEE 部件＋Valen 功能"},
                 "auto_inference": {"fps": auto_fps, "completed": self.auto_completed,
                                    "window_seconds": INFERENCE_FPS_WINDOW, "elapsed_seconds": elapsed},
                 "settings": deepcopy(self.settings), "revision": self.revision,
@@ -362,13 +365,17 @@ class Runtime:
             return self.results.get(result_id)
 
     def details(self, item):
-        direct = item["prediction"]["result_mode"] == "sam3_direct"
-        models = ("sam3_model",) if direct else ("partglee_root", "partglee_weights", "clip_model", "valen_model", "sam3_model")
+        direct = item["prediction"]["result_mode"].endswith("_direct")
+        models = [f"{self.foreground}_model"]
+        if not direct or self.foreground == "yoloe":
+            models.append("clip_model")
+        if not direct:
+            models.extend(("partglee_root", "partglee_weights", "valen_model"))
         return {
             **{k: v for k, v in item["prediction"].items() if k not in ("mask", "foreground", "instance_masks")},
             "result": item["info"], "camera": item["frame"].metadata, "pipeline_config": self.config,
             "models": {key: str(getattr(self.args, key)) for key in models},
-            "note": ("SAM 3 按物体名称直接分割。mask.png 是所有检出实例的并集。"
+            "note": (f"{self.foreground_name} 按物体名称直接分割。mask.png 是所有检出实例的并集。"
                      if direct else "mask 对齐本结果 RGB。输入为 RGB、物体名称和操作名称。"),
         }
 

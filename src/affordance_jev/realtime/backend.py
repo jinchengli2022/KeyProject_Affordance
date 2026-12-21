@@ -94,13 +94,15 @@ class Backend:
         self.output.mkdir(parents=True, exist_ok=True)
         self.directory = tempfile.TemporaryDirectory(prefix="aff-jev-live-")
         root = Path(self.directory.name)
+        source = self.config["foreground_selector"]["method"]
         models = {key: str(getattr(self.args, key)) for key in (
-            "partglee_root", "partglee_weights", "clip_model", "valen_model", "sam3_model",
+            "partglee_root", "partglee_weights", "clip_model", "valen_model", f"{source}_model",
         )}
         workers = [
             ("partglee", self.args.partglee_python, "affordance_jev.realtime.part_worker"),
             ("valen", self.args.valen_python, "affordance_jev.realtime.worker"),
-            ("sam3", self.args.sam3_python, "affordance_jev.realtime.sam3_worker"),
+            (source, self.args.valen_python if source == "yoloe" else self.args.sam3_python,
+             "affordance_jev.realtime.foreground"),
         ]
         (root / "models.json").write_text(json.dumps(models))
         (root / "pipeline.json").write_text(json.dumps(self.config))

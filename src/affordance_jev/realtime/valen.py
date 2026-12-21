@@ -1,7 +1,7 @@
-from copy import deepcopy
 import hashlib
 import importlib
 import time
+from copy import deepcopy
 
 import numpy as np
 from PIL import ImageDraw
@@ -73,8 +73,48 @@ class Valen:
         if any(p.dtype != torch.float32 for p in self.model.head.parameters()):
             raise RuntimeError("Valen decision head must use FP32")
         self.compiler = memory_compiler(self.model)
+        self.templates = None
+        if pixels := config.get("image_pixels"):
+            from .valen_language import LanguageGraph
+            from .valen_vision import ValenVision
+
+            self.compiler.media_kwargs["images_kwargs"]["size"] = {
+                "shortest_edge": pixels, "longest_edge": pixels,
+            }
+            self.templates = {}
+            self.vision = ValenVision(self.model.backbone.visual)
+            self.model.backbone.get_image_features = self.vision
+            decoder = self.model.backbone.language_model
+            decoder.forward = LanguageGraph(decoder.forward)
         module = self.model.__class__.__module__.rsplit(".", 1)[0]
         self.answer = importlib.import_module(module + ".responses").answer
+
+    def _compile(self, index, job):
+        compiler = self.compiler
+        compiler.images = job["images"]
+        request = job["request"]
+        if self.templates is None:
+            return compiler.compile({"request": request})
+
+        # The worker serializes calls. Each candidate has its own template.
+        # Refresh all three images even when the prompt and patch grid match.
+        cached = self.templates.get(index)
+        if cached and cached[0] == request:
+            state = cached[1]
+            messages, media = compiler._messages(request["state"])
+            images = [item["image"] for message in messages for item in message["content"]
+                      if item["type"] == "image"]
+            inputs = compiler.processor.image_processor(
+                images=images, return_tensors="pt", **compiler.media_kwargs["images_kwargs"],
+            )
+            if self.torch.equal(inputs["image_grid_thw"], state.inputs["image_grid_thw"]):
+                state.inputs["pixel_values"] = inputs["pixel_values"]
+                state.media[:len(media)] = media
+                return state
+
+        state = compiler.compile({"request": request})
+        self.templates[index] = request, state
+        return state
 
     def run(self, jobs, batch_size=1):
         dynamic = batch_size == "all"
@@ -82,10 +122,9 @@ class Valen:
             raise ValueError("batch_size must be a positive integer or 'all'")
         start = time.perf_counter()
         states, compile_seconds, forward_seconds = [], 0.0, 0.0
-        for job in jobs:
+        for index, job in enumerate(jobs):
             tick = time.perf_counter()
-            self.compiler.images = job["images"]
-            states.append(self.compiler.compile({"request": job["request"]}))
+            states.append(self._compile(index, job))
             compile_seconds += time.perf_counter() - tick
         effective_batch_size = max(1, len(states)) if dynamic else batch_size
         responses = []
@@ -96,6 +135,9 @@ class Valen:
             with self.torch.inference_mode():
                 for offset in range(0, len(states), effective_batch_size):
                     group = states[offset : offset + effective_batch_size]
+                    if self.templates is not None:
+                        self.vision.media = [entry for state in group for entry in state.media
+                                             if entry.get("type") == "image_url"]
                     tokens = max(state.inputs["input_ids"].shape[1] for state in group) * len(group)
                     padded_tokens.append(tokens)
                     self.torch.cuda.synchronize()

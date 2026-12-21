@@ -1,13 +1,17 @@
 """Validate the three editable Valen direct-role prompt templates."""
 
-from copy import deepcopy
 import json
+from copy import deepcopy
 from pathlib import Path
 from string import Formatter
 
 
-def load_defaults(path):
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+def load_defaults(path, profile="standard"):
+    defaults = json.loads(Path(path).read_text(encoding="utf-8"))
+    orin_prompts = defaults.pop("orin_prompts", {})
+    if profile == "orin":
+        defaults["prompts"].update(orin_prompts)
+    return defaults
 
 
 def validate_settings(settings):

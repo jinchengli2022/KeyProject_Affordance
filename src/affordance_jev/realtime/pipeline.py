@@ -1,4 +1,4 @@
-"""SAM 3 foreground, PartGLEE parts, Valen direct-role mask."""
+"""Text-guided foreground, PartGLEE parts, Valen direct-role mask."""
 
 import time
 
@@ -16,7 +16,8 @@ def predict(backend, rgb, settings):
         return result
 
     direct = settings.get("direct_object", False)
-    fg = call("foreground", backend.sam3, object_name=settings["object"], direct_object=direct)
+    source = backend.config["foreground_selector"]["method"]
+    fg = call("foreground", getattr(backend, source), object_name=settings["object"], direct_object=direct)
     foreground = fg["foreground"]
     full_frame = [0, 0, rgb.width, rgb.height]
     common = {
@@ -25,7 +26,7 @@ def predict(backend, rgb, settings):
     }
     if direct:
         return {
-            **common, "result_mode": "sam3_direct", "mask": foreground, "crop": full_frame,
+            **common, "result_mode": f"{source}_direct", "mask": foreground, "crop": full_frame,
             "instances": fg["instances"], "instance_masks": fg["instance_masks"],
             "requests": {"foreground": fg["requests"]}, "candidates": [], "function_decisions": [],
             "forward_calls": {"foreground": fg["timing"]["backbone_forward_calls"], "parts": 0, "functions": 0},
@@ -44,7 +45,7 @@ def predict(backend, rgb, settings):
         if part["candidates"]:
             result = call("functions", backend.valen, part=part, settings=settings)
     if (result["mask"] & ~foreground).any():
-        raise RuntimeError("功能 mask 超出了 SAM 3 前景")
+        raise RuntimeError("功能 mask 超出了物体前景")
     # Keep the recorded result format used by the realtime viewer and recordings.
     detail = {
         "foreground_ids": [d["region_id"] for d in fg["decisions"] if d["selected"]],
@@ -64,16 +65,16 @@ def predict(backend, rgb, settings):
         "candidates": part["candidates"],
         "function_decisions": result["decisions"],
         "branch_selection": {
-            "selected_branch": "sam3",
+            "selected_branch": source,
             "expanded": False,
             "gate": None,
-            "rule": "SAM3 direct foreground; no functional reranking",
-            "branches": {"sam3": detail},
+            "rule": f"{source.upper()} direct foreground; no functional reranking",
+            "branches": {source: detail},
         },
         "requests": {
             "foreground": fg["requests"],
             "functions": result["requests"],
-            "branches": {"sam3": result["requests"]},
+            "branches": {source: result["requests"]},
         },
         "forward_calls": {
             "foreground": fg["timing"]["backbone_forward_calls"],

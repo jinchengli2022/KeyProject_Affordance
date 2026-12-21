@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SAM 3 · 实时功能区域</title>
+  <title>实时功能区域</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/style.css">
 </head>
@@ -18,17 +18,17 @@
         <span class="eyebrow">图像来源</span><h2 id="source-title">远程相机</h2>
         <p class="connection"><span id="camera-dot" class="dot"></span><span id="camera-status">等待相机</span></p>
         <dl class="device"><dt>相机</dt><dd id="device-name">—</dd><dt id="serial-label">序列号</dt><dd id="serial">—</dd>
-          <dt>分辨率</dt><dd id="resolution">—</dd><dt>模型</dt><dd id="model-description">SAM 3、PartGLEE、Valen-4B</dd></dl>
+          <dt>分辨率</dt><dd id="resolution">—</dd><dt>模型</dt><dd id="model-description">—</dd></dl>
       </section>
       <section id="query-section">
         <span class="eyebrow">查询设置</span><h2>物体与操作</h2>
         <p class="hint">初始值仅为示例，可按当前物体修改。修改后点击“应用设置”。</p>
         <div class="object-heading">
           <label for="object">目标物体名称</label>
-          <button id="fridge-door-preset" class="secondary" value="refrigerator door" title="填入 refrigerator door 并应用 SAM 3 直出" disabled>冰箱门直出</button>
+          <button id="fridge-door-preset" class="secondary" value="refrigerator door" title="填入 refrigerator door 并应用物体直出" disabled>冰箱门直出</button>
         </div>
         <input id="object" maxlength="120" placeholder="例如 bottle / cup / knife">
-        <label class="mode-toggle"><input type="checkbox" role="switch" id="direct-object" disabled>按物体名称直出（SAM 3）</label>
+        <label class="mode-toggle"><input type="checkbox" role="switch" id="direct-object" disabled>按物体名称直出</label>
         <div id="action-fields">
         <label for="preset" id="preset-label">操作名称参考项</label><select id="preset"><option value="">自定义</option></select>
         <label for="action">操作名称</label><input id="action" maxlength="80" placeholder="例如 grasp / open">
@@ -38,7 +38,7 @@
       </section>
       <section class="how-it-works">
         <h3>推理流程</h3>
-        <p id="pipeline-description">SAM 3 定位目标物体，PartGLEE 分割部件，Valen-4B 判断哪些部件执行指定操作。</p>
+        <p id="pipeline-description">按名称定位目标物体，PartGLEE 分割部件，Valen-4B 判断哪些部件执行指定操作。</p>
         <p id="pipeline-inputs">按原图尺寸合并选中的部件。未找到目标时输出空 mask。</p>
       </section>
     </aside>

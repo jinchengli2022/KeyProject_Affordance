@@ -17,7 +17,7 @@ from detectron2.structures import BitMasks
 from timm.models.layers import trunc_normal_
 from .dino_decoder import TransformerDecoder, DeformableTransformerDecoderLayer
 from .._CONSTANTS import PACO_CATEGORIES, OPENIMAGES_PART_CATEGORIES
-from ...utils.utils import MLP, gen_encoder_output_proposals, inverse_sigmoid
+from ...utils.utils import spatial_metadata, MLP, gen_encoder_output_proposals, inverse_sigmoid
 from ...utils import box_ops
 
 TRANSFORMER_DECODER_REGISTRY = Registry("TRANSFORMER_MODULE")
@@ -592,8 +592,8 @@ class MaskDINOPartDecoder(nn.Module):
             mask_flatten.append(masks[i].flatten(1))
         src_flatten = torch.cat(src_flatten, 1)  # bs, \sum{hxw}, c
         mask_flatten = torch.cat(mask_flatten, 1)  # bs, \sum{hxw}
-        spatial_shapes = torch.as_tensor(spatial_shapes, dtype=torch.long, device=src_flatten.device)
-        level_start_index = torch.cat((spatial_shapes.new_zeros((1,)), spatial_shapes.prod(1).cumsum(0)[:-1]))
+        level_shapes = spatial_shapes
+        spatial_shapes, level_start_index = spatial_metadata(level_shapes, src_flatten.device)
         valid_ratios = torch.stack([self.get_valid_ratio(m) for m in masks], 1)
         
         predictions_federate = []
@@ -619,7 +619,7 @@ class MaskDINOPartDecoder(nn.Module):
                 # tgt = tgt_undetach.detach()
             
             else:
-                output_memory, output_proposals = gen_encoder_output_proposals(src_flatten, mask_flatten, spatial_shapes)
+                output_memory, output_proposals = gen_encoder_output_proposals(src_flatten, mask_flatten, level_shapes)
                 output_memory = self.enc_output_norm(self.enc_output(output_memory))
                 
                 if task in ['grounding','rvos']:

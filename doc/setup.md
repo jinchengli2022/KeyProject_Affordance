@@ -103,7 +103,99 @@ ssh -t -L 127.0.0.1:18804:127.0.0.1:8804 realman@100.101.162.10 \
 
 已登录机器人时，在 `~/ssd/ljc/KeyProjcet_Affordance` 手动运行 `bash scripts/infer_realman_on_robot.sh`。原入口 `bash scripts/infer_realtime_realman_head_rgbd.sh` 在该目录下也会自动使用本机订阅。可追加 `--paused` 等待单次推理，或用 `--direct-object --object "refrigerator door"` 直出门面实例。默认监听机器人 `127.0.0.1:8804`。推理服务器和机器人各自使用自己的端口与结果目录。
 
-2026-12-12 在 Orin 真机上实测，模型加载完成后首次 `fridge / open` 推理含内核预热，用时 81.43 秒，第二次用时 4.45 秒。SAM 3 直出 `refrigerator door` 单次用时 2.63 秒。相机采集与推理独立，等待模型时可切换到实时点云。[机器人端实测记录](./进展记录.md)
+### Orin 推理速度与配置切换
+
+机器人启动脚本默认使用 `orin`。打开网页后可在日志中确认当前配置。等待模型就绪，在暂停状态点“单次推理”，或开启自动推理。相机采集独立运行，加载模型期间可切换到实时点云。
+
+```bash
+cd ~/ssd/ljc/KeyProjcet_Affordance
+bash scripts/infer_realman_on_robot.sh --object bottle --action grasp --paused --keep-warm
+```
+
+首次推理包含 CUDA 预热。切换到不同长宽比的目标时，首次使用新尺寸也可能稍慢。在同一进程中继续推理即可复用模型和 CUDA Graph。
+
+- 间歇点击时可加 `--keep-warm`。前景进程空闲时每 250 毫秒将一个 GPU 标量置零，避免 GPU 掉电后重新唤醒。此选项增加待机功耗，默认关闭。退出进程后停止。
+- 连续识别可直接运行 `bash scripts/infer_realman_on_robot.sh`。按 Ctrl+C 停止后，如需用原有分辨率和提示词，运行 `bash scripts/infer_realman_on_robot.sh --profile standard`。推理服务器默认仍用 `standard`。
+
+| 设置 | `standard` | `orin` |
+| --- | --- | --- |
+| SAM 3 输入 | 1008 × 1008，FP32 | 672 × 672，BF16 |
+| PartGLEE | 原版长短边设置 | 按比例缩放并补齐到 768 × 384、384 × 768 或 544 × 544 |
+| 重叠部件分配 | 面积权重指数 0.5 | 降至 0.25，减少小块切分完整部件 |
+| Valen | 原版提示词，每批最多 4 个候选 | 精简上下文和红点说明，单图预算约 128² 像素，全部候选同批判断 |
+
+两种配置都保留最多 6 个候选，按原来的 0.5 概率阈值判断功能区域。每帧重新计算三模型结果，输出恢复到原始图像尺寸。输入尺寸和提示词变化可能影响小部件和掩膜边缘。双门直出只运行所选的前景模型，计时与功能识别分开。[推理配置](../src/affordance_jev/realtime/profiles.py) · [提示词](../config/realtime_prompts.json) · [实测记录](./进展记录.md)
+
+要在机器人上复测保存帧，先退出网页推理服务，在项目根目录执行以下命令。括号把环境变量限制在本次运行中。输入目录为 12 月 16 日的 12 帧和 12 月 17 日的 9 帧，保存在机器人和推理服务器的 `data/` 下，未纳入 Git。也可换成包含一组 JPEG 的目录。
+
+```bash
+(
+  source scripts/realman_env.sh
+  run="data/runs/benchmark_$(date +%Y%m%d_%H%M%S)"
+  frames=data/runs/20261217_orin_speed/frames
+  py="$CONDA_ROOT/envs/partglee/bin/python"
+  "$py" test/benchmark_orin.py "$frames" "$run/standard" --profile standard &&
+  "$py" test/benchmark_orin.py "$frames" "$run/orin" --profile orin --reference "$run/standard"
+)
+```
+
+每组先预热一次，再逐帧记录 `results.csv` 和功能掩膜。总耗时包含进程间通信，不含模型加载、相机采集、JPEG 解码和网页显示。掩膜 IoU 以同图原版结果为参照，没有人工标注。[同帧耗时和掩膜对比](./figures/orin_speed_20261217.csv)
+
+### YOLOE 前景与冰箱门直出
+
+机器人已部署两个前景模型。默认使用 SAM 3，适合目标种类不固定的任务。下列命令在机器人项目根目录执行，使用 YOLOE-11L、PartGLEE 和 Valen-4B。仅加载选定的前景模型。网页模型栏会显示名称。停止服务后去掉 `--foreground yoloe` 即可切回 SAM 3。
+
+```bash
+bash scripts/infer_realman_on_robot.sh --foreground yoloe --object bottle --action grasp --paused --keep-warm
+```
+
+[YOLOE](https://docs.ultralytics.com/models/yoloe/) 的文本提示在本项目由 MobileCLIP 离线编码。每帧按比例缩放并补边到 640 × 640，以 FP16 运行分割网络，再把实例映射回原图。默认分数下限为 0.25。功能识别选得分最高的非空前景，继续运行部件分割和逐候选判断。没有前景时直接返回空掩膜，不应把这类帧当作完整推理测速。
+
+网页“冰箱门直出”对应 `--direct-object --object "refrigerator door"`。YOLOE 在整幅图上直接使用该提示时漏检。为此在[配置](../config/realtime_remote_sam3_evidence.json)的 `yoloe.direct_crops` 中给这个预设增加了两步查询。先查 `refrigerator`，将每个框向四周分别扩展其宽高的 20%，再在裁剪图里用 `freezer door` 查门面。程序将各实例映射回原图，按质心从上到下排列。不预设门数。这个提示是在本项目上下双门冰箱画面中挑选的，其他门型效果待验证。可在自定义配置中删除该预设以使用原始文本。直出不调用 PartGLEE、Valen。结果 JSON 中 `requests.foreground` 记录裁剪框和实际提示，`forward_calls.foreground` 记录实际分割次数。
+
+#### 离线权重与导出
+
+已部署的机器人无需安装 Ultralytics。导出机使用 PyTorch 2.7.1 和 Ultralytics 8.4.244，机器人使用原有 Valen 环境。导出脚本保留动态文本输入。运行时还需项目现有的 `model/clip_vit_base_patch32/tokenizer.json`。权重目录不纳入 Git。
+
+在装有 PyTorch、torchvision 和上述版本 Ultralytics 的导出环境中，从项目根目录运行以下命令。下载来源为 [Ultralytics 官方发布](https://github.com/ultralytics/assets/releases/tag/v8.3.0)。
+
+```bash
+mkdir -p model/yoloe
+url=https://github.com/ultralytics/assets/releases/download/v8.3.0
+for file in yoloe-11l-seg.pt mobileclip_blt.ts; do
+  curl -fL "$url/$file" -o "model/yoloe/$file"
+done
+python scripts/export_yoloe.py model/yoloe/yoloe-11l-seg.pt model/yoloe/yoloe-11l-seg.ts
+```
+
+将这两个 `.ts` 文件放入机器人 `model/yoloe/`。可用 `--yoloe-model` 或 `YOLOE_MODEL` 指定导出的分割模型，文本编码器位于其同一目录。仅使用 SAM 3 时无需这两个文件。
+
+#### 同帧对照与网页回放
+
+在机器人项目根目录执行。输入保存在 `data/runs/20261217_foreground/eval_input`，含 21 张机器人图、50 张转台图及对应的 v2 标注。原始测试运行于独立的临时目录。以下命令为新一轮测试创建独立输出。
+
+```bash
+(
+  source scripts/realman_env.sh
+  run=data/runs/foreground_$(date +%Y%m%d_%H%M%S)
+  frames=data/runs/20261217_foreground/eval_input
+  py="$CONDA_ROOT/envs/partglee/bin/python"
+  "$py" test/compare_foregrounds.py "$run/sam" --data "$frames" --foreground sam3 &&
+  "$py" test/compare_foregrounds.py "$run/yolo" --data "$frames" --foreground yoloe --raw-doors &&
+  "$CONDA_ROOT/envs/valen-4b-sft/bin/python" test/probe_yoloe.py "$run/probe" --data "$frames"
+)
+```
+
+`--raw-doors` 用于复现单次整图门面查询。最后一项单独比较两步门面查询、整图查询和置信度变化。转台测试只统计 `grasp`。将全部 50 张图预测与对应标注的交集像素相加，再除以并集像素之和，空预测也计入。前景参考为标注部件并集，未标出的连接件可能也属于物体。转台 v2 标注由 AI 复标，不能代替真机抓取验证。
+
+下面的网页测试在本机环回端口 18814 以每秒 5 张循环输入 12 张已保存的机器人图像，仅在有同帧深度文件时显示点云。不会订阅真实相机。切换 `--foreground sam3` 可复测 SAM 3。按 Ctrl+C 结束。
+
+```bash
+(
+  source scripts/realman_env.sh
+  "$CONDA_ROOT/envs/partglee/bin/python" test/replay_rgbd.py data/runs/20261216_realman_4090 --foreground yoloe --keep-warm
+)
+```
 
 ### 机器人环境
 

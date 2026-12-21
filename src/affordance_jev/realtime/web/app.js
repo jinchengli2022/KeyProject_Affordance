@@ -122,7 +122,7 @@ async function loadNextImage() {
     window.pointCloud?.update(status.camera, shown);
     $('result-placeholder').hidden = true; $('result-badge').hidden = false;
     text('result-frame', `输入帧 #${result.sequence}`);
-    const direct = result.result_mode === 'sam3_direct';
+    const direct = result.result_mode.endsWith('_direct');
     document.querySelector('.legend').hidden = direct;
     text('inference-time', `${result.seconds.toFixed(3)} s`);
     text('result-age', `${result.age_seconds.toFixed(1)} s`);
@@ -172,17 +172,18 @@ function render(data) {
   if (status && data.revision < status.revision) return;
   const oldRevision = status?.revision;
   const direct = !!data.settings.direct_object;
+  const foreground = data.model.foreground;
   if (oldRevision !== data.revision) {
     clearResult();
     if (direct !== status?.settings.direct_object) selectView('overlay_url');
     $('action-fields').hidden = direct;
     $('prompt-section').hidden = direct;
-    text('result-title', direct ? '物体直出结果 · SAM 3' : '功能区域结果');
+    text('result-title', direct ? `物体直出结果 · ${foreground}` : '功能区域结果');
     text('cloud-filter-label', direct ? '仅显示物体实例' : '仅显示可供性区域');
-    text('model-description', direct ? 'SAM 3' : 'SAM 3、PartGLEE、Valen-4B');
-    text('pipeline-description', direct ? 'SAM 3 按目标物体名称直接输出各个实例。'
-      : 'SAM 3 定位目标物体，PartGLEE 分割部件，Valen-4B 判断哪些部件执行指定操作。');
-    text('pipeline-inputs', direct ? '例如输入 refrigerator door，可分别得到每扇门的掩膜。'
+    text('model-description', direct ? foreground : `${foreground}、PartGLEE、Valen-4B`);
+    text('pipeline-description', direct ? `${foreground} 按目标物体名称直接输出各个实例。`
+      : `${foreground} 定位目标物体，PartGLEE 分割部件，Valen-4B 判断哪些部件执行指定操作。`);
+    text('pipeline-inputs', direct ? '输入物体名称，查看每个检出实例的掩膜。'
       : '按原图尺寸合并选中的部件。未找到目标时输出空 mask。');
     document.querySelector('[data-view="foreground_url"]').hidden = direct;
     document.querySelector('[data-view="overlay_url"]').textContent = direct ? '物体实例叠加' : '功能叠加';
@@ -214,7 +215,7 @@ function render(data) {
     text('serial', robot ? camera.device.color_info.frame_id : camera.device.serial);
     text('resolution', `${camera.device.width} × ${camera.device.height}`);
   }
-  text('task-title', direct ? `${data.settings.object} · SAM 3 直出` : `${data.settings.object} / ${data.settings.action}`);
+  text('task-title', direct ? `${data.settings.object} · ${foreground} 直出` : `${data.settings.object} / ${data.settings.action}`);
   text('run', data.running ? '暂停自动推理' : '开始自动推理');
   $('run').disabled = model.state === 'error';
   $('once').disabled = model.state !== 'ready' || !camera.connected || !!data.busy || data.pending_once;

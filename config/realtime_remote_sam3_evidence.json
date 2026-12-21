@@ -42,6 +42,14 @@
       247
     ]
   },
+  "yoloe": {
+    "threshold": 0.25,
+    "nms_iou": 0.7,
+    "direct_crops": {
+      "refrigerator door": {"parent": "refrigerator", "part": "freezer door", "padding": 0.2}
+    },
+    "selection": "highest_score"
+  },
   "sam3": {
     "threshold": 0.5,
     "mask_threshold": 0.5,

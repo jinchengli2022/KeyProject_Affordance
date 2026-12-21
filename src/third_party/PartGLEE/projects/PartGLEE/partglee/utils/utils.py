@@ -8,6 +8,20 @@ import torch.nn.functional as F
 from torch import nn
 
 
+def spatial_metadata(shapes, device):
+    # Keep Python dimensions for slicing. During graph capture no CPU to GPU
+    # copies or reads of CUDA scalars can be issued for the level metadata.
+    if device.type == "cuda" and torch.cuda.is_current_stream_capturing():
+        grid = torch.empty((len(shapes), 2), dtype=torch.long, device=device)
+        for row, (height, width) in enumerate(shapes):
+            grid[row, 0].fill_(height)
+            grid[row, 1].fill_(width)
+    else:
+        grid = torch.as_tensor(shapes, dtype=torch.long, device=device)
+    offsets = torch.cat((grid.new_zeros(1), grid.prod(1).cumsum(0)[:-1]))
+    return grid, offsets
+
+
 class MLP(nn.Module):
     """ Very simple multi-layer perceptron (also called FFN)"""
 

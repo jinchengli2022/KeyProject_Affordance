@@ -1,14 +1,15 @@
-"""Remote RGB → SAM 3 foreground → PartGLEE parts → Valen-4B mask."""
+"""Remote RGB → text-guided foreground → PartGLEE parts → Valen-4B mask."""
 import argparse
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import signal
 import subprocess
+from pathlib import Path
 
-from ..paths import PROJECT, conda_python
+from ..paths import PROJECT, realtime_paths
+from .profiles import load_pipeline
 from .prompts import load_defaults
 from .server import Runtime, make_server
 from .transport import LocalRealManHeadCamera, RealManHeadCamera, SSHCamera, TCPCamera
@@ -16,20 +17,14 @@ from .transport import LocalRealManHeadCamera, RealManHeadCamera, SSHCamera, TCP
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    paths = {
-        "pipeline-config": PROJECT / "config/realtime_remote_sam3_evidence.json",
-        "prompt-config": PROJECT / "config/realtime_prompts.json",
-        "partglee-python": conda_python("partglee"), "valen-python": conda_python("valen-4b-sft"),
-        "partglee-root": PROJECT / "src/third_party/PartGLEE",
-        "partglee-weights": PROJECT / "model/partglee/PartGLEE_SwinL.pth",
-        "clip-model": PROJECT / "model/clip_vit_base_patch32",
-        "valen-model": PROJECT / "model/valen", "output": PROJECT / "data/runs",
-        "sam3-python": conda_python("valen-4b-sft"),
-        "sam3-model": PROJECT / "model/sam3",
-    }
-    for name, default in paths.items():
-        parser.add_argument("--" + name, type=Path, default=default)
+    for name, default in realtime_paths().items():
+        parser.add_argument("--" + name.replace("_", "-"), type=Path, default=default)
     parser.add_argument("--record-dir", type=Path)
+    parser.add_argument("--profile", choices=("standard", "orin"), default="standard",
+                        help="推理配置，机器人启动脚本默认使用 orin")
+    parser.add_argument("--foreground", choices=("sam3", "yoloe"), default="sam3")
+    parser.add_argument("--keep-warm", action="store_true",
+                        help="暂停期间保持 GPU 活跃，减少间歇单次推理等待，增加待机功耗")
     parser.add_argument("--ssh-host")
     parser.add_argument("--ssh-port", type=int)
     parser.add_argument("--ssh-user")
@@ -48,7 +43,7 @@ def parse_args(argv=None):
     parser.add_argument("--web-port", type=int, default=8804)
     parser.add_argument("--object", default=None)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--direct-object", action="store_true", help="仅用 SAM 3 按 --object 输出所有目标实例")
+    mode.add_argument("--direct-object", action="store_true", help="仅用前景模型按 --object 输出所有目标实例")
     mode.add_argument("--instance-prompt", help="兼容旧命令，相当于 --direct-object --object 名称")
     parser.add_argument("--action", default=None)
     parser.add_argument("--infer-interval", type=float, default=0)
@@ -75,8 +70,8 @@ def parse_args(argv=None):
             for path in (args.output, args.record_dir):
                 if not path.is_relative_to("/home/realman/ssd/ljc"):
                     raise ValueError("机器人上的结果与记录目录必须位于 /home/realman/ssd/ljc 下")
-        config = json.loads(args.pipeline_config.read_text(encoding="utf-8"))
-        defaults = load_defaults(args.prompt_config)
+        config = load_pipeline(args.pipeline_config, args.profile, args.foreground, args.keep_warm)
+        defaults = load_defaults(args.prompt_config, args.profile)
         args.object = args.object or defaults["object"]
         if args.instance_prompt:
             args.object, args.direct_object = args.instance_prompt, True
@@ -113,19 +108,23 @@ def parse_args(argv=None):
             raise ValueError("本入口使用单卡，请只设置一个 CUDA_VISIBLE_DEVICES 编号")
         if config["vocabulary"] != {"objects": ["object"], "parts": ["part"]}:
             raise ValueError("实时加速入口的 PartGLEE 使用 object / part 通用词表")
-        if config["foreground_selector"]["method"] != "sam3":
-            raise ValueError("本入口使用 SAM 3 前景定位")
-        from .sam3_worker import validate_config
-        validate_config(config["sam3"])
         if config.get("functional_method") != "direct_role":
-            raise ValueError("SAM3 前景入口使用 direct_role 功能判断")
-        if not args.sam3_python.is_file() or not os.access(args.sam3_python, os.X_OK):
-            raise ValueError(f"SAM3 Python 不可执行：{args.sam3_python}")
-        for name in ("config.json", "processor_config.json", "tokenizer_config.json"):
-            if not (args.sam3_model / name).is_file():
-                raise ValueError(f"缺少 SAM3 模型文件：{args.sam3_model / name}")
-        if not list(args.sam3_model.glob("*.safetensors")):
-            raise ValueError(f"缺少 SAM3 模型权重：{args.sam3_model}")
+            raise ValueError("实时入口使用 direct_role 功能判断")
+        if args.foreground == "yoloe":
+            for path in (args.yoloe_model, args.yoloe_model.with_name("mobileclip_blt.ts"),
+                         args.clip_model / "tokenizer.json"):
+                if not path.is_file():
+                    raise ValueError(f"缺少 YOLOE 文件：{path}")
+        else:
+            from .sam3_worker import validate_config
+            validate_config(config["sam3"])
+            if not args.sam3_python.is_file() or not os.access(args.sam3_python, os.X_OK):
+                raise ValueError(f"SAM3 Python 不可执行：{args.sam3_python}")
+            for name in ("config.json", "processor_config.json", "tokenizer_config.json"):
+                if not (args.sam3_model / name).is_file():
+                    raise ValueError(f"缺少 SAM3 模型文件：{args.sam3_model / name}")
+            if not list(args.sam3_model.glob("*.safetensors")):
+                raise ValueError(f"缺少 SAM3 模型权重：{args.sam3_model}")
         if config.get("function_batch_size") != "all" and (
                 type(config.get("function_batch_size")) is not int or config["function_batch_size"] < 1):
             raise ValueError("function_batch_size 必须为正整数或 all")
@@ -150,11 +149,13 @@ def main():
     if args.dry_run:
         print(json.dumps({
             "paths_and_config": "ok", "gpu": os.environ["CUDA_VISIBLE_DEVICES"],
-            "pipeline_config": str(args.pipeline_config), "prompt_config": str(args.prompt_config),
+            "profile": args.profile, "pipeline_config": str(args.pipeline_config), "prompt_config": str(args.prompt_config),
             "initial_query": runtime.settings, "acceleration": runtime.config["acceleration"],
             "foreground_selector": runtime.config["foreground_selector"],
-            "sam3": {**runtime.config["sam3"], "model": str(args.sam3_model),
-                      "python": str(args.sam3_python)},
+            args.foreground: {
+                **runtime.config[args.foreground], "model": str(getattr(args, f"{args.foreground}_model")),
+                "python": str(args.valen_python if args.foreground == "yoloe" else args.sam3_python),
+            },
             "functional_method": runtime.function_method,
             "recording": {"enabled": runtime.recording, "directory": str(runtime.record_dir)},
             "url": f"http://127.0.0.1:{args.web_port}", "source": runtime.source,
@@ -176,6 +177,9 @@ def main():
             else:
                 runtime.camera = TCPCamera(args) if args.camera_tcp_port else SSHCamera(args)
             runtime.camera.connect()
+        runtime.log(f"推理配置 · {args.profile}")
+        if args.keep_warm:
+            runtime.log("GPU 保温已开启，暂停推理时仍会消耗额外电量。")
         runtime.start()
         print(f"网页：http://127.0.0.1:{args.web_port}（监听 {args.web_host}）", flush=True)
         print("可在网页编辑查询与 Valen prompt。Ctrl+C 释放相机及所有模型进程。", flush=True)

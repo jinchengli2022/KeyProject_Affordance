@@ -11,7 +11,7 @@ def font(size=18):
     return ImageFont.truetype(str(path), size) if path.exists() else ImageFont.load_default()
 
 
-def overlay(rgb, masks, colors=None, labels=None, fill_alpha=0.45):
+def overlay(rgb, masks, colors=None, labels=None, fill_alpha=0.45, label_size=None):
     if not 0 <= fill_alpha <= 1:
         raise ValueError("fill_alpha must be between zero and one")
     canvas = np.array(rgb).copy()
@@ -28,6 +28,6 @@ def overlay(rgb, masks, colors=None, labels=None, fill_alpha=0.45):
         dist = cv2.distanceTransform(mask.astype(np.uint8), cv2.DIST_L2, 5)
         y, x = np.unravel_index(dist.argmax(), dist.shape)
         label = labels[i] if labels is not None else str(i+1)
-        draw.text((x, y), label, font=font(max(12, min(22, image.width//25))), anchor="mm",
+        draw.text((x, y), label, font=font(label_size or max(12, min(22, image.width//25))), anchor="mm",
                   fill="white", stroke_width=2, stroke_fill="black")
     return image

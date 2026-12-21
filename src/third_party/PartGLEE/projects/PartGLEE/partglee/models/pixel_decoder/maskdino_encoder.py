@@ -20,7 +20,7 @@ from detectron2.layers import Conv2d, ShapeSpec, get_norm
 from detectron2.modeling import SEM_SEG_HEADS_REGISTRY
 
 from .position_encoding import PositionEmbeddingSine
-from ...utils.utils import _get_clones, _get_clones_advanced, _get_activation_fn
+from ...utils.utils import spatial_metadata, _get_clones, _get_clones_advanced, _get_activation_fn
 from .ops.modules import MSDeformAttn
 from .early_fusion import VLFuse
 
@@ -105,11 +105,11 @@ class MSDeformAttnTransformerEncoderOnly(nn.Module):
         src_flatten = torch.cat(src_flatten, 1)
         mask_flatten = torch.cat(mask_flatten, 1)
         lvl_pos_embed_flatten = torch.cat(lvl_pos_embed_flatten, 1)
-        spatial_shapes = torch.as_tensor(spatial_shapes, dtype=torch.long, device=src_flatten.device)
-        level_start_index = torch.cat((spatial_shapes.new_zeros((1, )), spatial_shapes.prod(1).cumsum(0)[:-1]))
+        level_shapes = spatial_shapes
+        spatial_shapes, level_start_index = spatial_metadata(level_shapes, src_flatten.device)
         valid_ratios = torch.stack([self.get_valid_ratio(m) for m in masks], 1)
         # encoder
-        memory, zero_loss = self.encoder(src_flatten, spatial_shapes, level_start_index, valid_ratios, lvl_pos_embed_flatten, mask_flatten, early_fusion)
+        memory, zero_loss = self.encoder(src_flatten, spatial_shapes, level_start_index, valid_ratios, lvl_pos_embed_flatten, mask_flatten, early_fusion, level_shapes)
         
         return memory, spatial_shapes, level_start_index, zero_loss
             
@@ -179,14 +179,14 @@ class MSDeformAttnTransformerEncoder(nn.Module):
         reference_points = reference_points[:, :, None] * valid_ratios[:, None]
         return reference_points
 
-    def forward(self, src, spatial_shapes, level_start_index, valid_ratios, pos=None, padding_mask=None, early_fusion=None):
+    def forward(self, src, spatial_shapes, level_start_index, valid_ratios, pos=None, padding_mask=None, early_fusion=None, level_shapes=None):
         
         if early_fusion:
             output = {"visual": src, "lang": early_fusion}
         else:
             output = src
 
-        reference_points = self.get_reference_points(spatial_shapes, valid_ratios, device=src.device)
+        reference_points = self.get_reference_points(level_shapes, valid_ratios, device=src.device)
         for _, (layer,vl_layer) in enumerate(zip(self.layers, self.vl_layers)):
             if early_fusion:
                 output = vl_layer(output)
@@ -428,19 +428,14 @@ class MaskDINOEncoder(nn.Module):
         
         bs = y.shape[0]
 
-        split_size_or_sections = [None] * self.total_num_feature_levels
-        for i in range(self.total_num_feature_levels):
-            if i < self.total_num_feature_levels - 1:
-                split_size_or_sections[i] = level_start_index[i + 1] - level_start_index[i]
-            else:
-                split_size_or_sections[i] = y.shape[1] - level_start_index[i]
-        y = torch.split(y, split_size_or_sections, dim=1)
+        shapes = [src.shape[-2:] for src in srcs]
+        y = torch.split(y, [h * w for h, w in shapes], dim=1)
 
         out = []
         multi_scale_features = []
         num_cur_levels = 0
         for i, z in enumerate(y):
-            out.append(z.transpose(1, 2).view(bs, -1, spatial_shapes[i][0], spatial_shapes[i][1]))
+            out.append(z.transpose(1, 2).view(bs, -1, *shapes[i]))
 
         # append `out` with extra FPN levels
         # Reverse feature maps into top-down order (from low to high resolution)

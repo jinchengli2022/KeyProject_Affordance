@@ -1,10 +1,10 @@
 """PartGLEE hierarchical part queries on the SAM 3 object crop."""
 
-from contextlib import nullcontext
 import importlib.util
-from pathlib import Path
 import sys
 import time
+from contextlib import nullcontext
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -25,10 +25,10 @@ class PartGLEE:
 
         if not Path(detectron2.__file__).resolve().is_relative_to(root):
             raise RuntimeError("Another Detectron2 was imported before the bundled PartGLEE source")
-        from detectron2.config import get_cfg
-        from detectron2.modeling import build_model
-        from detectron2.data.transforms import ResizeShortestEdge
         import detectron2.projects
+        from detectron2.config import get_cfg
+        from detectron2.data.transforms import ResizeShortestEdge
+        from detectron2.modeling import build_model
 
         project = root / "projects/PartGLEE/partglee"
         name = "detectron2.projects.partglee"
@@ -69,6 +69,7 @@ class PartGLEE:
         core.test_topk_per_image = {**core.test_topk_per_image, "custom": 100}
         core.test_object_inst_num = {**core.test_object_inst_num, "custom": 50}
         core.test_part_inst_num = {**core.test_part_inst_num, "custom": 50}
+        self.graphs = {}
         self.text_cache = None
         self.vocabulary = vocabulary
         self.labels = vocabulary["objects"] + vocabulary["parts"]
@@ -103,30 +104,13 @@ class PartGLEE:
         # Each forward must get a fresh container/tensors, never the cached state.
         return classes, ({key: value.clone() for key, value in early.items()} if early is not None else None)
 
-    @torch.inference_mode()
-    def predict(self, rgb):
-        torch.cuda.synchronize()
-        start = time.perf_counter()
-        profile = {}
-        array = np.asarray(rgb)
-        h, w = array.shape[:2]
-        resize = self.resize
-        short = self.options.get("parts_short_edge")
-        maximum = self.options.get("parts_max_edge", self.resize.max_size)
-        if short or maximum != self.resize.max_size:
-            from detectron2.data.transforms import ResizeShortestEdge
-
-            resize = ResizeShortestEdge([int(short or self.resize.short_edge_length[0])] * 2, int(maximum))
-        resized = resize.get_transform(array).apply_image(array)
-        tensor = torch.as_tensor(resized.astype("float32").transpose(2, 0, 1))
-        images = self.model.preprocess_image([{"image": tensor, "height": h, "width": w}], "custom")
+    def _forward(self, tensor, profile=None):
         core = self.model.partglee
         nobj = len(self.vocabulary["objects"])
         classes, early = self.text_features()
-        extra = {"class_embeddings": classes}
-        torch.cuda.synchronize()
-        tick = time.perf_counter()
-        profile["prepare_seconds"] = tick - start
+        if profile is not None:
+            torch.cuda.synchronize()
+            tick = time.perf_counter()
         amp = self.options.get("backbone_amp")
         context = (
             torch.autocast("cuda", dtype={"fp16": torch.float16, "bf16": torch.bfloat16}[amp])
@@ -134,34 +118,73 @@ class PartGLEE:
             else nullcontext()
         )
         with context:
-            features = core.backbone(images.tensor)
+            features = core.backbone(tensor)
         if amp:
             features = {name: value.float() for name, value in features.items()}
-        torch.cuda.synchronize()
-        profile["backbone_seconds"] = time.perf_counter() - tick
-        tick = time.perf_counter()
+        if profile is not None:
+            torch.cuda.synchronize()
+            profile["backbone_seconds"] = time.perf_counter() - tick
+            tick = time.perf_counter()
         mask_features, _, multi_scale, _ = core.pixel_decoder.forward_features(
             features, masks=None, early_fusion=early
         )
-        torch.cuda.synchronize()
-        profile["pixel_decoder_seconds"] = time.perf_counter() - tick
-        tick = time.perf_counter()
+        if profile is not None:
+            torch.cuda.synchronize()
+            profile["pixel_decoder_seconds"] = time.perf_counter() - tick
+            tick = time.perf_counter()
         output = core.hierarchical_inference(
-            self.labels,
-            "custom",
-            None,
-            multi_scale,
-            mask_features,
-            extra,
-            list(range(nobj)),
-            list(range(nobj, len(self.labels))),
+            self.labels, "custom", None, multi_scale, mask_features, {"class_embeddings": classes},
+            slice(0, nobj), slice(nobj, len(self.labels)),
         )
-        logits = output["pred_logits"][0, 50:100, nobj:]
-        masks = output["pred_masks"][:, 50:100]
+        if profile is not None:
+            torch.cuda.synchronize()
+            profile["query_decoder_seconds"] = time.perf_counter() - tick
+        return output["pred_logits"][0, 50:100, nobj:], output["pred_masks"][:, 50:100]
+
+    @torch.inference_mode()
+    def predict(self, rgb):
+        from detectron2.data.transforms import ResizeShortestEdge
+
         torch.cuda.synchronize()
-        profile["query_decoder_seconds"] = time.perf_counter() - tick
+        start = time.perf_counter()
+        profile = {}
+        array = np.asarray(rgb)
+        h, w = array.shape[:2]
+        side = self.options.get("parts_graph_size")
+        resize = self.resize
+        if side:
+            # Three fixed canvases with similar areas. Resize proportionally,
+            # then remove the right/bottom padding before mapping masks back.
+            square = round(side / (2**0.5 * 32)) * 32
+            if h > w * 2**0.5:
+                height, width = side, side // 2
+            elif w > h * 2**0.5:
+                height, width = side // 2, side
+            else:
+                height = width = square
+            resize = ResizeShortestEdge([min(height, width)] * 2, max(height, width))
+        elif "parts_short_edge" in self.options or "parts_max_edge" in self.options:
+            short = self.options.get("parts_short_edge") or self.resize.short_edge_length[0]
+            maximum = self.options.get("parts_max_edge", self.resize.max_size)
+            resize = ResizeShortestEdge([int(short)] * 2, int(maximum))
+        resized = resize.get_transform(array).apply_image(array)
+        tensor = torch.as_tensor(resized.astype("float32").transpose(2, 0, 1))
+        images = self.model.preprocess_image([{"image": tensor, "height": h, "width": w}], "custom")
+        x = images.tensor
+        if side:
+            from ..cuda_graph import CudaGraph
+            x = F.pad(x, (0, width - x.shape[-1], 0, height - x.shape[-2]))
+            key = (height, width)
+            if key not in self.graphs:
+                self.graphs[key] = CudaGraph(self._forward, x)
+            logits, masks = self.graphs[key](x)
+            torch.cuda.synchronize()
+            profile["graph_seconds"] = time.perf_counter() - start
+        else:
+            profile["prepare_seconds"] = time.perf_counter() - start
+            logits, masks = self._forward(x, profile)
         tick = time.perf_counter()
-        masks = F.interpolate(masks, size=images.tensor.shape[-2:], mode="bilinear", align_corners=False)
+        masks = F.interpolate(masks, size=x.shape[-2:], mode="bilinear", align_corners=False)
         ih, iw = images.image_sizes[0]
         masks = F.interpolate(masks[:, :, :ih, :iw], size=(h, w), mode="bilinear", align_corners=False)[0]
         binary = masks > 0
@@ -178,7 +201,7 @@ class PartGLEE:
         profile["mask_resize_seconds"] = time.perf_counter() - tick
         self.last_profile = {
             **profile,
-            "input_hw": list(images.tensor.shape[-2:]),
+            "input_hw": list(x.shape[-2:]),
             "kind": "parts",
             "text_cache": self.options.get("cache_text", True),
         }

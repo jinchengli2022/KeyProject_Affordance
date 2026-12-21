@@ -422,7 +422,7 @@ class PartGLEE_Model(nn.Module):
         for key in top_object_outputs.keys():
             if key == 'pred_logits':
                 if task == 'custom':
-                    all_logits = torch.full((1, test_topk, len(batch_name_list)), float('-inf')).to(self.device)
+                    all_logits = torch.full((1, test_topk, len(batch_name_list)), float('-inf'), device=self.device)
                     all_logits[:, :topk_object, custom_object_categories_idx] = top_object_outputs['pred_logits']
                     all_logits[:, topk_object:, custom_part_categories_idx] = top_part_outputs['pred_logits']
                 else:
