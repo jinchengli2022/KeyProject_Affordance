@@ -9,13 +9,14 @@ import json
 from pathlib import Path
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 import uuid
 
 import numpy as np
 from PIL import Image
 
 from ..paths import PROJECT
+from .history import History
 from .pointcloud import INSTANCE_COLORS, cloud_packet
 from .prompts import validate_settings
 
@@ -63,7 +64,6 @@ class Runtime:
         self.condition = threading.Condition()
         self.save_lock = threading.Lock()
         self.stop = threading.Event()
-        self.log_lines = deque(maxlen=200)
         self.frame = None
         self.traffic = deque(maxlen=300)
         self.camera_error = None
@@ -80,6 +80,7 @@ class Runtime:
         self.session = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ_") + uuid.uuid4().hex[:6]
         self.recording = bool(getattr(args, "record", False))
         self.record_dir = Path(getattr(args, "record_dir", PROJECT / "data/realman_head_rgbd")) / self.session
+        self.history = None if args.dry_run else History(args.output, self.record_dir.parent)
         self.inference_count = self.recorded_count = 0
         self.record_error = self.last_record_path = None
 
@@ -101,9 +102,8 @@ class Runtime:
             self.condition.notify_all()
 
     def log(self, message):
-        timestamp = datetime.now().astimezone().strftime("%H:%M:%S")
-        with self.condition:
-            self.log_lines.append(f"{timestamp}  {message}")
+        timestamp = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S")
+        self.history.log(f"{timestamp}  {message}")
         print(message, flush=True)
 
     def capture_loop(self):
@@ -169,7 +169,7 @@ class Runtime:
                 try:
                     prediction = self.backend.predict(image, settings)
                     if record_this:
-                        self.record_prediction(frame, image, prediction, revision, inference_id)
+                        self.record_prediction(frame, image, prediction, revision, inference_id, auto_epoch)
                     self.publish(frame, image, prediction, revision, auto_epoch)
                     task = f"{self.foreground_name} 物体直出 · {settings['object']}" if settings["direct_object"] else f"{settings['object']} / {settings['action']}"
                     self.log(f"帧 {frame.sequence} · {task} · "
@@ -187,8 +187,8 @@ class Runtime:
                         "function_decisions": [], "forward_calls": {},
                     }
                     if record_this:
-                        self.record_prediction(frame, image, prediction, revision, inference_id)
-                    self.publish(frame, image, prediction, revision)
+                        self.record_prediction(frame, image, prediction, revision, inference_id, auto_epoch)
+                    self.publish(frame, image, prediction, revision, auto_epoch)
                     with self.condition:
                         self.running = self.once = False
                         self.reset_auto_stats()
@@ -240,6 +240,8 @@ class Runtime:
             result_id = str(self.completed)
             item["info"] = {
                 "id": result_id, "sequence": frame.sequence,
+                "trigger": "auto" if auto_epoch is not None else "once",
+                "completed_at": datetime.now(timezone.utc).isoformat(),
                 "received_at": frame.received_at, "object": prediction["settings"]["object"],
                 "action": None if prediction["settings"]["direct_object"] else prediction["settings"]["action"],
                 "result_mode": prediction["result_mode"], "revision": revision,
@@ -279,6 +281,12 @@ class Runtime:
                     self.auto_completions.popleft()
                 self.auto_completed += 1
             self.condition.notify_all()
+        # History uses the same encoded images, outside the live camera/status lock.
+        try:
+            self.history.add(f"{self.session}-{result_id}", item, self.details(item))
+        except (TypeError, ValueError) as exc:
+            self.history.error = f"无法序列化历史结果 · {exc}"
+            self.log(self.history.error)
 
     def reset_auto_stats(self):
         """Called under the condition lock; invalidate in-flight work from an earlier run."""
@@ -296,9 +304,11 @@ class Runtime:
         mode = command.get("mode")
         if mode not in (None, "run", "pause", "once"):
             raise ValueError("mode 必须是 run / pause / once")
+        events = []
         with self.condition:
             if "recording" in command:
                 self.recording = command["recording"]
+                events.append("开启逐帧记录" if self.recording else "关闭逐帧记录")
                 if self.recording:
                     self.record_error = None
             if updated is not None and updated != self.settings:
@@ -306,11 +316,16 @@ class Runtime:
                 self.revision += 1
                 self.latest_id = None
                 self.reset_auto_stats()
+                task = "物体直出" if updated["direct_object"] else updated["action"]
+                events.append(f"应用查询 · {updated['object']} / {task}")
             if mode is not None:
                 if self.running != (mode == "run"):
                     self.reset_auto_stats()
                 self.running, self.once = mode == "run", mode == "once"
+                events.append({"run": "开始自动推理", "pause": "暂停自动推理", "once": "请求单次推理"}[mode])
             self.condition.notify_all()
+        if events:
+            self.log(" · ".join(events))
 
     def status(self):
         with self.condition:
@@ -350,6 +365,7 @@ class Runtime:
                 "settings": deepcopy(self.settings), "revision": self.revision,
                 "running": self.running, "pending_once": self.once, "busy": busy,
                 "completed": self.completed, "result": result,
+                "history_error": self.history.error,
                 "recording": {"enabled": self.recording, "saved": self.recorded_count,
                               "directory": str(self.record_dir), "last_path": self.last_record_path,
                               "error": self.record_error},
@@ -369,6 +385,7 @@ class Runtime:
         return {
             **{k: v for k, v in item["prediction"].items() if k not in ("mask", "foreground", "instance_masks")},
             "result": item["info"], "camera": item["frame"].metadata, "pipeline_config": self.config,
+            "profile": self.args.profile,
             "models": {key: str(getattr(self.args, key)) for key in models},
             "note": (f"{self.foreground_name} 按物体名称直接分割。mask.png 是所有检出实例的并集。"
                      if direct else "mask 对齐本结果 RGB。输入为 RGB、物体名称和操作名称。"),
@@ -380,6 +397,7 @@ class Runtime:
             raise ValueError("结果已过期，请保存当前结果")
         output = self.args.output / self.session / f"result_{int(result_id):06d}"
         self.save_item(item, output)
+        self.log(f"手动保存帧 #{item['frame'].sequence} · {output}")
         return str(output)
 
     def save_item(self, item, output):
@@ -402,7 +420,7 @@ class Runtime:
                 temporary.write_text(json.dumps(self.details(item), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
                 temporary.replace(output / "result.json")
 
-    def record_prediction(self, frame, image, prediction, revision, inference_id):
+    def record_prediction(self, frame, image, prediction, revision, inference_id, auto_epoch=None):
         """Record every opted-in inference, including errors and superseded queries.
 
         The switch is sampled when inference starts. Synchronous writes bound memory
@@ -415,6 +433,7 @@ class Runtime:
                 current_revision = self.revision
             item["info"] = {
                 "inference_id": inference_id, "sequence": frame.sequence, "revision": revision,
+                "trigger": "auto" if auto_epoch is not None else "once",
                 "current_revision_at_completion": current_revision,
                 "received_at": frame.received_at,
                 "recorded_at": datetime.now(timezone.utc).isoformat(),
@@ -446,6 +465,8 @@ class Runtime:
             self.backend.close()
         for thread in self.threads:
             thread.join(timeout=3)
+        with self.history.lock:
+            self.history.close()
 
 
 def make_server(runtime):
@@ -480,19 +501,36 @@ def make_server(runtime):
         def do_GET(self):
             path = urlsplit(self.path).path
             try:
-                if path in ("/", "/app.js", "/pointcloud.js", "/style.css", "/fonts/live-ui.woff"):
+                if path in ("/", "/app.js", "/history.js", "/pointcloud.js", "/style.css", "/fonts/live-ui.woff"):
                     filename, mime = {
                         "/": ("index.html", "text/html; charset=utf-8"),
                         "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+                        "/history.js": ("history.js", "text/javascript; charset=utf-8"),
                         "/pointcloud.js": ("pointcloud.js", "text/javascript; charset=utf-8"),
                         "/style.css": ("style.css", "text/css; charset=utf-8"),
                         "/fonts/live-ui.woff": ("fonts/live-ui.woff", "font/woff"),
                     }[path]
                     self.send((WEB / filename).read_bytes(), mime)
                 elif path == "/api/logs":
-                    with runtime.condition:
-                        lines = list(runtime.log_lines)
-                    self.send({"lines": lines})
+                    with runtime.history.lock:
+                        lines = list(runtime.history.lines)
+                    self.send({"lines": lines, "error": runtime.history.error})
+                elif path == "/api/history":
+                    params = parse_qs(urlsplit(self.path).query)
+                    try:
+                        self.send(runtime.history.entries(params.get("source", ["recent"])[0],
+                                                          int(params.get("page", [0])[0])))
+                    except (ValueError, OverflowError) as exc:
+                        self.send({"error": str(exc)}, status=400)
+                elif path.startswith("/api/history/"):
+                    parts = path.split("/")
+                    data = runtime.history.read(*parts[3:]) if len(parts) == 5 else None
+                    if data is None:
+                        self.send({"error": "此记录不存在或已过期，请刷新历史列表"}, status=404)
+                    elif isinstance(data, dict):
+                        self.send(data)
+                    else:
+                        self.send(data, "image/png" if path.endswith(".png") else "image/jpeg")
                 elif path == "/api/status":
                     self.send(runtime.status())
                 elif path == "/api/defaults":

@@ -23,7 +23,7 @@ PACKAGE = "src/affordance_jev/"
 REALTIME = PACKAGE + "realtime/"
 FILES.update(PACKAGE + name + ".py" for name in "__init__ common cuda_graph paths visualization".split())
 FILES.update(REALTIME + name + ".py" for name in (
-    "__init__ backend cli foreground part_worker pipeline pointcloud profiles prompts "
+    "__init__ backend cli foreground history part_worker pipeline pointcloud profiles prompts "
     "realman_head_camera robot rpc sam3_worker server transport valen valen_language valen_vision "
     "worker worker_service yoloe"
 ).split())

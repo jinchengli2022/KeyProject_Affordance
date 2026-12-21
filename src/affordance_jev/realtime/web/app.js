@@ -6,7 +6,7 @@ let shown = null, requestedId = null, view = 'overlay_url';
 let imageGeneration = 0, pendingImage = null, imageLoading = false, imageAbort = null, shownUrl = null;
 let displayActive = false, displayStarted = 0, displayTimes = [], displayCount = 0, displayLastId = null, displayEpoch = 0;
 let applying = false, detailsId = null;
-let recordingPending = false, lastLogRefresh = -1000;
+let recordingPending = false;
 function resetDisplayStats(active) {
   displayActive = active;
   displayStarted = performance.now();
@@ -168,7 +168,8 @@ function render(data) {
     $('record').disabled = false;
   }
   const recording = data.recording;
-  text('record-status', recording ? `${recording.enabled ? '记录中' : '记录未开启'} · 已保存 ${recording.saved} 次 · ${recording.directory}` : '记录未开启');
+  text('record-status', recording?.enabled ? `已记录 ${recording.saved} 次 · ${recording.directory}` :
+    '最近查询自动保留。开启后另存每一帧的完整输入与结果。');
   if (status && data.revision < status.revision) return;
   const oldRevision = status?.revision;
   const direct = !!data.settings.direct_object;
@@ -231,7 +232,7 @@ function render(data) {
     if (result.id !== requestedId) showResult(result);
     if (shown?.id === result.id) text('result-age', `${result.age_seconds.toFixed(1)} s`);
   }
-  const errors = [model.error, camera.error, result?.error, recording?.error].filter(Boolean);
+  const errors = [model.error, camera.error, result?.error, recording?.error, data.history_error].filter(Boolean);
   window.pointCloud?.update(camera, shown);
   text('error', errors.join('\n')); $('error').hidden = !errors.length;
 }
@@ -318,15 +319,38 @@ document.addEventListener('visibilitychange', () => {
   renderDisplayStats();
   if (!document.hidden) void loadNextImage();
 });
-async function refreshLogs() {
-  const response = await fetch('/api/logs', {cache: 'no-store'});
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const {lines} = await response.json();
-  text('log-output', lines.join('\n') || '等待日志…');
+let logLines = [], logTimer;
+function filterLogs() {
+  const term = $('log-search').value.trim().toLowerCase();
+  const lines = logLines.filter(line => line.toLowerCase().includes(term));
+  const output = $('log-output');
+  const atEnd = output.scrollHeight - output.scrollTop <= output.clientHeight + 5;
+  const content = lines.join('\n') || (term ? '没有匹配的日志' : '等待日志…');
+  if (output.textContent !== content) {
+    output.textContent = content;
+    if (atEnd) output.scrollTop = output.scrollHeight;
+  }
+  text('log-count', `${lines.length} / ${logLines.length} 条`);
+  $('copy-log').disabled = !lines.length;
 }
+$('log-search').oninput = filterLogs;
+async function refreshLogs() {
+  try {
+    const response = await fetch('/api/logs', {cache: 'no-store'});
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    logLines = (await response.json()).lines;
+    filterLogs();
+  } catch (error) { text('log-notice', error.message); }
+}
+$('open-logs').onclick = () => {
+  $('logs').showModal();
+  text('log-notice', '');
+  void refreshLogs();
+  logTimer = setInterval(refreshLogs, 1500);
+};
+$('logs').onclose = () => clearInterval(logTimer);
 $('copy-log').onclick = async () => {
   try {
-    await refreshLogs();
     const content = $('log-output').textContent;
     const written = await navigator.clipboard?.writeText(content).then(() => true, () => false);
     if (!written) {
@@ -340,7 +364,7 @@ $('copy-log').onclick = async () => {
       field.remove();
       if (!copied) throw new Error('请选中日志文本后复制');
     }
-    text('log-notice', '已复制');
+    text('log-notice', '已复制当前显示的日志');
   } catch (error) {
     text('log-notice', error.message);
   }
@@ -362,10 +386,6 @@ async function poll() {
     const response = await fetch('/api/status', {cache: 'no-store'});
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     render(await response.json());
-    if ($('logs').open && performance.now() - lastLogRefresh > 1000) {
-      lastLogRefresh = performance.now();
-      await refreshLogs();
-    }
     connected = true;
   } catch (error) {
     text('model-status', '网页服务连接中断'); state('model-dot', false); state('camera-dot', false);

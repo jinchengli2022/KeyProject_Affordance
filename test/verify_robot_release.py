@@ -58,12 +58,20 @@ def check_live(script, port):
                 requested = True
                 continue
             result = status["result"]
-            if requested and result:
+            if requested and result and not status["busy"]:
                 if result["error"]:
                     raise RuntimeError(result["error"])
                 assert read(result["mask_url"]).startswith(b"\x89PNG")
                 assert read(f"/api/result/{result['id']}/cloud.bin")
                 print("实时 RGB-D", result["sequence"], result["mask_pixels"], result["forward_calls"], flush=True)
+                assert b'open-history' in read("/") and read("/history.js")
+                entry = json.loads(read("/api/history"))["items"][0]
+                assert entry["trigger"] == "once" and entry["sequence"] == result["sequence"]
+                info = json.loads(read(f"/api/history/{entry['key']}/result.json"))["result"]
+                for key in ("rgb_url", "overlay_url", "mask_url", "depth_url", "foreground_url"):
+                    assert info[key].startswith("/api/history/") and read(info[key]) == read(result[key])
+                assert any("bottle / grasp" in line for line in json.loads(read("/api/logs"))["lines"])
+                print("历史图像、掩膜、深度逐字节一致，日志可读", entry["key"], flush=True)
                 return
         raise TimeoutError((status.get("model"), status.get("camera")))
     finally:

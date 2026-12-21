@@ -28,7 +28,7 @@ bash scripts/infer_realtime_realman_head_rgbd.sh --object fridge --action open -
 
 三个入口均可追加 `--dry-run` 检查路径和配置，追加 `--record` 记录每次推理。前景模型默认使用 SAM 3，已部署 YOLOE 权重时可追加 `--foreground yoloe`。更多参数见 `--help`。
 
-在运行推理的机器上打开[实时网页](http://127.0.0.1:8804)。机器人默认只监听回环地址，远程访问请按[机器人启动和端口转发说明](doc/setup.md#机器人本机运行)操作。网页支持编辑查询和提示词、切换自动或单次推理、查看分割结果和复制日志。
+在运行推理的机器上打开[实时网页](http://127.0.0.1:8804)。机器人默认只监听回环地址，远程访问请按[机器人启动和端口转发说明](doc/setup.md#机器人本机运行)操作。网页支持编辑查询和提示词、切换自动或单次推理、查看分割结果。在顶部打开[查询历史和运行日志](doc/setup.md#查询历史和运行日志)，可查看往次图像、检索和复制日志。
 
 打开“按物体名称直出”可只用前景模型识别各个实例。例如启动时追加 `--direct-object --object "refrigerator door"` 可分别识别冰箱的各扇门。
 
@@ -41,6 +41,7 @@ bash scripts/infer_realtime_realman_head_rgbd.sh --object fridge --action open -
 - [推理配置](config/realtime_remote_sam3_evidence.json) 控制 SAM 3 实例选择、部件裁剪和筛选、功能判断批量大小与阈值。默认选 SAM 3 得分最高的有效实例，最多保留 6 个部件。Valen 在原版中每批最多判断 4 个部件，在优化版中一次判断全部候选，概率严格大于 0.5 时选中。
 - [提示词配置](config/realtime_prompts.json) 提供初始查询、操作参考项和三个可编辑的提示词。网页修改在当前会话生效。
 - 推理服务器默认使用 GPU 3，可用 `CUDA_VISIBLE_DEVICES=0 bash scripts/infer_realtime_realman_head_rgbd.sh` 切换。机器人默认使用 GPU 0。
+- `data/runs/history.sqlite3` 保留最近 100 条单次查询、100 条自动推理和 500 条运行日志，重启后仍可查看。
 - `data/runs/<会话>/` 保存模型日志和手动保存的结果。开启记录后，RealMan 帧和推理结果保存在 `data/realman_head_rgbd/<会话>/frame_<序号>/`。两个目录分别用 `--output` 和 `--record-dir` 覆盖。
 - [部署说明](doc/setup.md)包含依赖、模型权重、[本地图片](doc/setup.md#本地图片)、远端 RealSense 和 Mac 相机的用法。
 

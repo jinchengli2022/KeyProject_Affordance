@@ -10,7 +10,13 @@
 <body>
   <header class="topbar">
     <div><span class="eyebrow">AFFORDANCEJEV / LIVE</span><h1>实时物体与功能区域识别</h1></div>
-    <div class="connection"><span id="model-dot" class="dot"></span><span id="model-status">等待服务状态</span></div>
+    <div class="top-tools">
+      <div class="connection"><span id="model-dot" class="dot"></span><span id="model-status">等待服务状态</span></div>
+      <div class="controls">
+        <button id="open-history" class="secondary" aria-haspopup="dialog">查询历史</button>
+        <button id="open-logs" class="secondary" aria-haspopup="dialog">运行日志</button>
+      </div>
+    </div>
   </header>
   <main>
     <aside>
@@ -48,8 +54,8 @@
         <div class="controls"><button id="run" class="primary" disabled>开始自动推理</button><button id="once" class="secondary" disabled>单次推理</button></div>
       </div>
       <div class="recording-controls">
-        <label class="record-toggle"><input id="record" type="checkbox" disabled>开启记录</label>
-        <span id="record-status">记录未开启</span>
+        <label class="record-toggle"><input id="record" type="checkbox" disabled>开启逐帧记录</label>
+        <span id="record-status">逐帧记录未开启</span>
       </div>
       <div class="comparison">
         <section class="panel">
@@ -128,17 +134,71 @@
         </details>
         <div class="prompt-actions"><button class="primary apply-settings" disabled>应用设置</button><span class="hint" id="prompt-apply-hint">点击应用后，下次推理使用新模板。</span></div>
       </section>
-      <details id="logs" class="diagnostics"><summary>运行日志</summary>
-        <button id="copy-log" class="secondary">复制日志</button>
-        <span id="log-notice" role="status"></span>
-        <pre id="log-output">等待日志…</pre>
-      </details>
       <details id="diagnostics" class="diagnostics"><summary>查看本次实际 prompt、判断概率及耗时</summary>
         <button id="load-details" class="secondary" disabled>读取当前显示的结果详情</button><pre id="result-details">尚无结果</pre>
       </details>
     </div>
   </main>
+  <dialog id="history" aria-labelledby="history-title">
+    <div class="dialog-heading">
+      <h2 id="history-title">查询历史</h2>
+      <form method="dialog"><button class="secondary">关闭</button></form>
+    </div>
+    <div class="history-layout">
+      <div class="history-browser">
+        <div class="history-tools">
+          <select id="history-source" aria-label="历史来源">
+            <option value="recent">最近查询</option>
+            <option value="saved">手动保存</option>
+            <option value="recorded">逐帧记录</option>
+          </select>
+          <button id="history-refresh" class="secondary">刷新</button>
+        </div>
+        <div class="history-tools">
+          <input type="search" id="history-search" aria-label="搜索历史" placeholder="搜索物体、操作或日期">
+          <select id="history-filter" aria-label="筛选查询">
+            <option value="">全部</option><option value="once">单次</option><option value="auto">自动</option>
+            <option value="hit">有结果</option><option value="empty">空掩膜</option><option value="error">失败</option>
+          </select>
+        </div>
+        <p class="history-note" id="history-count" role="status"></p>
+        <div id="history-list" aria-label="查询列表"></div>
+        <button id="history-more" class="secondary" hidden>加载更早记录</button>
+      </div>
+      <div class="history-body">
+        <p class="history-note" id="history-message" role="status"></p>
+        <article id="history-preview" hidden>
+          <div class="history-caption"><h3 id="history-task"></h3><span id="history-outcome"></span></div>
+          <p class="history-note" id="history-meta"></p>
+          <p id="history-error" class="error" hidden></p>
+          <div class="media"><img id="history-image" alt="历史查询对应的图像"><div class="placeholder" id="history-placeholder"></div></div>
+          <div class="view-options" role="group" aria-label="历史图像">
+            <button data-history-view="overlay_url">分割叠加</button>
+            <button data-history-view="rgb_url">原始 RGB</button>
+            <button data-history-view="foreground_url">前景</button>
+            <button data-history-view="mask_url">掩膜</button>
+          </div>
+          <div id="history-files" class="controls"></div>
+          <details id="history-details"><summary>查看提示词、判断结果和分阶段耗时</summary><pre id="history-json"></pre></details>
+        </article>
+      </div>
+    </div>
+  </dialog>
+  <dialog id="logs" aria-labelledby="log-title">
+    <div class="dialog-heading">
+      <h2 id="log-title">运行日志</h2>
+      <form method="dialog"><button class="secondary">关闭</button></form>
+    </div>
+    <div class="log-tools">
+      <input type="search" id="log-search" aria-label="筛选日志" placeholder="搜索时间、物体或错误信息">
+      <span id="log-count"></span>
+      <button id="copy-log" class="secondary">复制日志</button>
+    </div>
+    <span id="log-notice" role="status"></span>
+    <pre id="log-output" tabindex="0">等待日志…</pre>
+  </dialog>
   <script src="/pointcloud.js"></script>
   <script src="/app.js"></script>
+  <script src="/history.js"></script>
 </body>
 </html>
