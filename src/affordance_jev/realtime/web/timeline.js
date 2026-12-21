@@ -31,11 +31,16 @@ window.frameTimeline = (() => {
     const camera = sample.camera;
     const now = performance.now();
     const events = new Map();
-    if (camera.sequence) {
-      const received = sample.sampleAt - camera.received_age_seconds * 1000;
-      events.set('camera', [received - (camera.capture_ms || 0), camera.sequence]);
+    // The same frame can arrive via status, live JPEG and result requests,
+    // each with a different RTT. Anchor all copies to one capture instant.
+    const latestSequence = Math.max(camera.sequence, live.sequence || 0, result.sequence || 0);
+    function origin(sequence) {
+      if (sequence === result.sequence) return result.origin;
+      if (!paired && sequence === live.sequence) return live.origin;
+      return sample.sampleAt - camera.received_age_seconds * 1000 - (camera.capture_ms || 0);
     }
-    if (!paired && live.sequence) events.set('live', [live.origin, live.sequence]);
+    if (latestSequence) events.set('camera', [origin(latestSequence), latestSequence]);
+    if (!paired && live.sequence) events.set('live', [origin(live.sequence), live.sequence]);
     if (result.sequence) {
       events.set('input', [result.origin, result.sequence]);
       events.set('start', [result.started, null, result.origin]);
@@ -62,7 +67,7 @@ window.frameTimeline = (() => {
       age.textContent = (Math.max(0, now - time) / 1000).toFixed(2) + ' s';
       row.title = from == null ? label.textContent : title + ' · 上一节点至此约 ' + Math.round(time - from) + ' ms';
     }
-    const distance = camera.sequence - result.sequence;
+    const distance = latestSequence - result.sequence;
     el('timeline-gap').textContent = !camera.connected ? '相机未连接' : !result.sequence ? '等待推理结果' :
       distance ? '结果比最新采集早 ' + distance + ' 帧' : '结果与最新采集同帧';
     el('timeline-clock').textContent = '现实时间 ' + new Date().toTimeString().slice(0, 8);

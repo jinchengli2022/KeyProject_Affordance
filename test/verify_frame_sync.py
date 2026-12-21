@@ -58,6 +58,8 @@ def check_page(app, url):
         expect(page.locator('#compare-status')).to_have_text('同帧显示 · #1')
         expect(page.locator('#cloud-frame')).to_have_text('推理帧 #1')
         expect(page.locator('.time-event.screen')).to_contain_text('结果显示 #1')
+        assert page.evaluate("""() => document.querySelector('.time-event.camera b').style.left ===
+                                document.querySelector('.time-event.input b').style.left""")
         assert '/api/live.mjpg' not in ' '.join(paths)
         assert not any(path.endswith('/rgb.jpg') for path in paths)
         page.evaluate("""() => {
@@ -93,6 +95,8 @@ def check_page(app, url):
         assert fixed == page.inner_text('#time-events')
         page.click('#freeze-timeline')
         expect(page.locator('.time-event.live')).to_contain_text('#6')
+        assert page.evaluate("""() => document.querySelector('.time-event.camera b').style.left ===
+                                document.querySelector('.time-event.live b').style.left""")
         page.click('[data-cloud=live]')
         expect(page.locator('#cloud-frame')).to_have_text('实时帧 #6')
         page.click('[data-compare=sync]')
