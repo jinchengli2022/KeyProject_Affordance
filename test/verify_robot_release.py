@@ -20,7 +20,7 @@ def check_entry(name, expected, *args):
 def check_frame(image):
     # Always run all three stages, even when the live scene has no target.
     from API import Affordance
-    for profile, source in (("standard", "sam3"), ("orin", "sam3"), ("orin", "yoloe")):
+    for profile, source in (("orin", "sam3"), ("orin", "yoloe"), ("standard", "sam3")):
         with Affordance(profile=profile, foreground=source) as model:
             result = model.predict(image, "bottle", "grasp")
             pixels = int(result["mask"].sum())
