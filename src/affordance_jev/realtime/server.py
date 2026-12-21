@@ -46,6 +46,13 @@ class Frame:
     received_at: str
     depth_png: bytes | None = None
 
+    @property
+    def capture_ms(self):
+        """Measure ROS stamp to RGB-D packing on the camera host's clock."""
+        if "color_stamp_ns" in self.metadata and "remote_time" in self.metadata:
+            return (self.metadata["remote_time"] - self.metadata["color_stamp_ns"] / 1e9) * 1000
+        return None
+
 
 class Runtime:
     def __init__(self, args, config, defaults, camera=None):
@@ -166,11 +173,12 @@ class Runtime:
                                  "action": settings["action"], "started": time.monotonic()}
                 started = time.monotonic()
                 image = Image.open(io.BytesIO(frame.jpeg)).convert("RGB")
+                infer_start = time.monotonic() - frame.received
                 try:
                     prediction = self.backend.predict(image, settings)
                     if record_this:
                         self.record_prediction(frame, image, prediction, revision, inference_id, auto_epoch)
-                    self.publish(frame, image, prediction, revision, auto_epoch)
+                    self.publish(frame, image, prediction, revision, auto_epoch, infer_start)
                     task = f"{self.foreground_name} 物体直出 · {settings['object']}" if settings["direct_object"] else f"{settings['object']} / {settings['action']}"
                     self.log(f"帧 {frame.sequence} · {task} · "
                           f"{prediction['seconds']:.3f}s · {int(prediction['mask'].sum())} px")
@@ -188,7 +196,7 @@ class Runtime:
                     }
                     if record_this:
                         self.record_prediction(frame, image, prediction, revision, inference_id, auto_epoch)
-                    self.publish(frame, image, prediction, revision, auto_epoch)
+                    self.publish(frame, image, prediction, revision, auto_epoch, infer_start)
                     with self.condition:
                         self.running = self.once = False
                         self.reset_auto_stats()
@@ -227,7 +235,7 @@ class Runtime:
             item["foreground"] = overlay(image, foreground, [40, 150, 245])
         return item
 
-    def publish(self, frame, image, prediction, revision, auto_epoch=None):
+    def publish(self, frame, image, prediction, revision, auto_epoch=None, infer_start=0):
         tick = time.monotonic()
         item = self.prepare_result(frame, image, prediction)
         mask = prediction["mask"]
@@ -246,6 +254,7 @@ class Runtime:
                 "action": None if prediction["settings"]["direct_object"] else prediction["settings"]["action"],
                 "result_mode": prediction["result_mode"], "revision": revision,
                 "seconds": prediction["seconds"], "preview_seconds": preview_seconds,
+                "inference_start_seconds": infer_start,
                 "latency_seconds": time.monotonic() - frame.received,
                 "mask_pixels": int(mask.sum()), "error": prediction["error"],
                 "function_color_rgb": function_color,
@@ -349,10 +358,12 @@ class Runtime:
                 self.auto_completions.popleft()
             auto_fps = len(self.auto_completions) / span_auto if self.running and span_auto > 0 else 0.0
             return {
+                "session": self.session,
                 "camera": {"connected": bool(connected), "error": self.camera_error,
                            "fps": (len(samples) - 1) / span if span and connected else 0,
                            "mbps": sum(n for _, n in samples[1:]) * 8 / span / 1e6 if span and connected else 0,
                            "sequence": self.sequence, "received_age_seconds": age,
+                           "capture_ms": self.frame.capture_ms if self.frame else None,
                            "jpeg_kb": len(self.frame.jpeg) / 1000 if self.frame else 0,
                            "device": self.frame.metadata["camera"] if self.frame else None,
                            "source": self.source},
@@ -476,14 +487,23 @@ def make_server(runtime):
         def log_message(self, *_):
             pass
 
-        def send(self, body, mime="application/json; charset=utf-8", status=200, encoding=None):
+        def send(self, body, mime="application/json; charset=utf-8", status=200, encoding=None, frame=None):
             if isinstance(body, dict):
                 body = json.dumps(body, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", mime)
             if encoding:
                 self.send_header("Content-Encoding", encoding)
-            self.send_header("Content-Length", str(len(body)))
+            if frame is not None:
+                now = time.monotonic()
+                self.send_header("X-Session", runtime.session)
+                self.send_header("X-Frame-Sequence", str(frame.sequence))
+                self.send_header("X-Frame-Age-Ms", f"{(now - frame.received) * 1000:.3f}")
+                self.send_header("X-Processing-Ms", f"{(now - self.request_start) * 1000:.3f}")
+                if frame.capture_ms is not None:
+                    self.send_header("X-Capture-Ms", f"{frame.capture_ms:.3f}")
+            if status != 204:
+                self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
@@ -494,17 +514,21 @@ def make_server(runtime):
                 self.send({"error": "尚无配对深度图"}, status=404)
                 return
             try:
-                self.send(cloud_packet(frame, item), "application/octet-stream", encoding="gzip")
+                self.send(cloud_packet(frame, item), "application/octet-stream", encoding="gzip", frame=frame)
             except ValueError as exc:
                 self.send({"error": str(exc)}, status=422)
 
         def do_GET(self):
+            self.request_start = time.monotonic()
             path = urlsplit(self.path).path
             try:
-                if path in ("/", "/app.js", "/history.js", "/pointcloud.js", "/style.css", "/fonts/live-ui.woff"):
+                if path in ("/", "/app.js", "/frames.js", "/timeline.js", "/history.js", "/pointcloud.js",
+                            "/style.css", "/fonts/live-ui.woff"):
                     filename, mime = {
                         "/": ("index.html", "text/html; charset=utf-8"),
                         "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+                        "/frames.js": ("frames.js", "text/javascript; charset=utf-8"),
+                        "/timeline.js": ("timeline.js", "text/javascript; charset=utf-8"),
                         "/history.js": ("history.js", "text/javascript; charset=utf-8"),
                         "/pointcloud.js": ("pointcloud.js", "text/javascript; charset=utf-8"),
                         "/style.css": ("style.css", "text/css; charset=utf-8"),
@@ -536,10 +560,18 @@ def make_server(runtime):
                 elif path == "/api/defaults":
                     self.send({**runtime.defaults, "supports_direct_object": True,
                                "foreground_selector": runtime.config.get("foreground_selector", {})})
-                elif path == "/api/live/cloud.bin":
+                elif path in ("/api/live.jpg", "/api/live/cloud.bin"):
+                    # Each request samples the newest frame once. A slow client
+                    # never accumulates an unbounded MJPEG stream in its tunnel.
+                    after = parse_qs(urlsplit(self.path).query).get("after", [None])[0]
                     with runtime.condition:
                         frame = runtime.frame
-                    self.send_cloud(frame)
+                    if not frame or str(frame.sequence) == after:
+                        self.send(b"", status=204)
+                    elif path.endswith(".jpg"):
+                        self.send(frame.jpeg, "image/jpeg", frame=frame)
+                    else:
+                        self.send_cloud(frame)
                 elif path == "/api/live.mjpg":
                     if runtime.args.source_image:
                         # A one-frame MJPEG stream may wait for a second boundary
@@ -559,16 +591,17 @@ def make_server(runtime):
                     key = {"overlay.jpg": "overlay", "mask.png": "mask",
                            "foreground.jpg": "foreground"}.get(components[-1])
                     if item and key in item:
-                        self.send(item[key], "image/png" if key == "mask" else "image/jpeg")
+                        self.send(item[key], "image/png" if key == "mask" else "image/jpeg", frame=item["frame"])
                     elif item and components[-1] == "rgb.jpg":
-                        self.send(item["frame"].jpeg, "image/jpeg")
+                        self.send(item["frame"].jpeg, "image/jpeg", frame=item["frame"])
                     elif item and components[-1] == "depth.png" and item["frame"].depth_png is not None:
-                        self.send(item["frame"].depth_png, "image/png")
+                        self.send(item["frame"].depth_png, "image/png", frame=item["frame"])
                     elif item and components[-1] == "cloud.bin":
                         self.send_cloud(item["frame"], item)
                     elif item and components[-1] in item.get("instance_files", {}):
                         name = components[-1]
-                        self.send(item["instance_files"][name], "image/png" if name.endswith(".png") else "image/jpeg")
+                        self.send(item["instance_files"][name], "image/png" if name.endswith(".png") else "image/jpeg",
+                                  frame=item["frame"])
                     elif item and components[-1] == "result.json":
                         self.send(runtime.details(item))
                     else:

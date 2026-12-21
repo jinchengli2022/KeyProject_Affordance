@@ -57,11 +57,19 @@
         <label class="record-toggle"><input id="record" type="checkbox" disabled>开启逐帧记录</label>
         <span id="record-status">逐帧记录未开启</span>
       </div>
+      <div class="comparison-controls">
+        <div class="view-options" role="group" aria-label="画面对比方式">
+          <button data-compare="sync" class="active" aria-pressed="true">同帧对比</button>
+          <button data-compare="live" aria-pressed="false">实时预览</button>
+        </div>
+        <span id="compare-status" role="status">等待第一组推理结果</span>
+      </div>
+      <div id="frame-error" class="error" role="alert" hidden></div>
       <div class="comparison">
         <section class="panel">
-          <div class="panel-title"><h3><span class="live-label">LIVE</span> 实时 RGB</h3><span id="live-frame">等待画面</span></div>
-          <div class="media"><img id="live" src="/api/live.mjpg" alt="远程相机实时 RGB"><div id="live-placeholder" class="placeholder">等待 RGB 图像…</div></div>
-          <div class="panel-footer"><span>独立预览 · 始终读取最新帧</span><span id="jpeg-size">—</span></div>
+          <div class="panel-title"><h3 id="rgb-title">推理输入 RGB</h3><span id="live-frame">等待画面</span></div>
+          <div class="media"><img id="live" hidden alt="当前显示的 RGB 图像"><div id="live-placeholder" class="placeholder">等待同帧结果，可切换到实时预览</div></div>
+          <div class="panel-footer"><span id="rgb-note">与右侧结果使用同一帧</span><span id="jpeg-size">—</span></div>
         </section>
         <section class="panel">
           <div class="panel-title"><h3 id="result-title">功能区域结果</h3><span id="result-frame">尚无结果</span></div>
@@ -71,6 +79,21 @@
           </div><span class="legend"><i></i><span id="legend-action">功能</span></span></div>
         </section>
       </div>
+      <section id="timeline" class="panel" aria-labelledby="timeline-title">
+        <div class="timeline-head">
+          <h3 id="timeline-title">画面时间轴</h3>
+          <span id="timeline-gap"></span>
+          <button class="secondary" id="freeze-timeline" aria-pressed="false">定格时间轴</button>
+        </div>
+        <div id="timeline-chart">
+          <div class="time-scale"><span id="timeline-clock"></span>
+            <div id="timeline-ruler"><span></span><span></span><span></span><span></span><b>现在</b></div>
+            <span>距今</span>
+          </div>
+          <div id="time-events"></div>
+        </div>
+        <p id="timeline-note">等待相机帧…</p>
+      </section>
       <details class="panel" id="cloud-panel" hidden open>
         <summary><strong>3D 点云</strong><span id="cloud-frame"></span></summary>
         <div class="cloud-toolbar">
@@ -103,13 +126,21 @@
         </div>
       </details>
       <div class="metrics">
-        <div><span>预览接收帧率</span><strong id="fps">—</strong></div>
+        <div><span>相机接收帧率</span><strong id="fps">—</strong></div>
         <div><span>自动推理帧率</span><strong id="inference-fps">—</strong><small id="inference-count">自动推理未开启</small></div>
         <div><span>结果显示帧率</span><strong id="display-fps">—</strong><small id="display-count">自动推理未开启</small></div>
-        <div><span>图像传输带宽</span><strong id="bandwidth">—</strong></div>
-        <div><span>本次推理耗时</span><strong id="inference-time">—</strong></div><div><span>结果输入距现在</span><strong id="result-age">—</strong></div>
+        <div><span>相机输入带宽</span><strong id="bandwidth">—</strong></div>
+        <div><span>结果首显延迟（估算）</span><strong id="first-paint">—</strong></div><div><span>结果帧距现在（估算）</span><strong id="result-age">—</strong></div>
       </div>
-      <p class="hint">推理帧率统计后端完成结果。显示帧率统计本页实际更新的结果。右侧 mask 始终叠加在其实际输入帧上。首次推理含预热。耗时不含模型加载和相机采集。</p>
+      <div class="timings" aria-label="当前结果耗时">
+        <span id="timing-frame">当前结果</span>
+        <span>采集 <strong id="capture-time">—</strong></span>
+        <span>推理 <strong id="inference-time">—</strong></span>
+        <span>结果编码 <strong id="preview-time">—</strong></span>
+        <span>网络往返（估算） <strong id="network-time">—</strong></span>
+        <span>浏览器显示 <strong id="browser-time">—</strong></span>
+      </div>
+      <p class="hint" id="timing-note">采集从相机时间戳算到 RGB-D 打包。首显估计包含等待推理、传输、解码与绘制。显示帧率只统计本页已显示的新结果。</p>
       <div id="error" class="error" role="alert" hidden></div>
       <div class="result-toolbar">
         <p id="result-description">输入 RGB、物体名称和操作名称。</p>
@@ -198,6 +229,8 @@
     <pre id="log-output" tabindex="0">等待日志…</pre>
   </dialog>
   <script src="/pointcloud.js"></script>
+  <script src="/timeline.js"></script>
+  <script src="/frames.js"></script>
   <script src="/app.js"></script>
   <script src="/history.js"></script>
 </body>
