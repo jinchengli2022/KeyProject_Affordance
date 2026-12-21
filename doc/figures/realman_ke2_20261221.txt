@@ -1,0 +1,19 @@
+scripts/infer_realman_on_robot_original.sh standard sam3
+scripts/infer_realman_on_robot_optimized.sh orin sam3
+scripts/infer_realman_on_robot_optimized.sh orin yoloe
+保存帧 orin sam3 1108 {'objects': 0.0, 'foreground': 3.0169851840000774, 'parts': 4.548843881999346, 'functions': 5.457475666000391}
+保存帧 orin yoloe 986 {'objects': 0.0, 'foreground': 8.662747649999801, 'parts': 4.090296836000562, 'functions': 6.821373959999619}
+保存帧 standard sam3 1066 {'objects': 0.0, 'foreground': 4.787580825999612, 'parts': 3.9644584620000387, 'functions': 7.58476383299967}
+通过本机 ROS 2 订阅 RealMan 头部相机
+推理配置 · orin
+网页：http://127.0.0.1:18824（监听 127.0.0.1）
+可在网页编辑查询与 Valen prompt。Ctrl+C 释放相机及所有模型进程。
+正在加载 partglee…
+[相机] 订阅 /head_wide_cam/color/image_raw/compressed 和 /head_wide_cam/depth/image_raw，最多传输 5 对/秒
+正在加载 valen…
+正在加载 sam3…
+模型已就绪；首次推理包含 CUDA 内核预热。
+帧 394 · bottle / grasp · 13.258s · 3898 px
+实时 RGB-D 394 3898 {'foreground': 1, 'parts': 1, 'functions': 1}
+
+正在关闭相机订阅并释放 GPU…
