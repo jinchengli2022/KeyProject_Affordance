@@ -3,6 +3,8 @@ project="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 cd "$project"
 root="$project/.runtime"
 if [[ -d "$root/envs" ]]; then
+  # Triton records absolute paths. A staged checkout can link the formal runtime.
+  root="$(cd -- "$root" && pwd -P)"
   export CUDA_HOME="$root/cuda-12.6"
 elif [[ "$project" == /home/realman/ssd/ljc/* ]]; then
   root=/home/realman/ssd/ljc

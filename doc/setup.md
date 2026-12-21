@@ -252,6 +252,8 @@ python src/affordance_jev/realtime/export_yoloe.py model/yoloe/yoloe-11l-seg.pt 
 | `.runtime/cuda-12.6/` | 项目私有的 nvcc 和 CUDA 开发文件，结合设备已有的驱动和 CUDA 运行库使用 |
 | `.runtime/home/`、`.runtime/tmp/`、`.runtime/logs/` | 进程私有 HOME、临时文件和部署日志 |
 
+两个机器人入口在加载模型前检查 `.runtime/home/.cache/triton/`。遇到空的编译文件、无法解析的 JSON 或缺少关键字段的调优和编译记录时，将对应的整个缓存目录移至同级的 `triton_backup_时间戳/`。保留其余缓存，下次使用相关算子时自动重新编译，首次推理可能变慢。网页打开“运行日志”搜索 `Triton`，可查看异常数量、备份位置及后续启动检查结果。使用项目环境的 Python API 也会执行检查。`--dry-run` 只核对路径和配置。
+
 两个环境的包版本见 [PartGLEE](../config/requirements-orin-partglee.txt) 和 [Valen 与前景模型](../config/requirements-orin-valen-4b-sft.txt)。先准备 Jetson CUDA 版 torch，再安装匹配清单中的依赖。清单固定了带 CUDA NMS 的 torchvision wheel。新机使用独立的本地副本。系统 Python 只用于相机进程。重建步骤和真机验收见[真机发布](robot-release.md)。
 
 核对权重、重编译两个扩展时在机器人执行以下命令。

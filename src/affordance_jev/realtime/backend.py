@@ -11,6 +11,7 @@ import time
 
 
 from .rpc import pack, unpack
+from .triton_cache import check_triton_cache
 from ..paths import PROJECT
 
 
@@ -91,6 +92,7 @@ class Backend:
         self.lock = threading.Lock()
 
     def load(self, progress):
+        check_triton_cache(progress)
         self.output.mkdir(parents=True, exist_ok=True)
         self.directory = tempfile.TemporaryDirectory(prefix="aff-jev-live-")
         root = Path(self.directory.name)
