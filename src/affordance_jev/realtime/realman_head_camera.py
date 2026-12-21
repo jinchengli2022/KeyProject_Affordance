@@ -16,8 +16,9 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image
 
 
-COLOR = '/head_cam/color/image_raw/compressed'
-DEPTH = '/head_cam/depth/image_raw'
+HEAD = os.environ.get('AFFORDANCE_HEAD_CAMERA', '/head_wide_cam')
+COLOR = f'{HEAD}/color/image_raw/compressed'
+DEPTH = f'{HEAD}/depth/image_raw'
 
 
 def stamp_ns(header):
@@ -86,7 +87,7 @@ def main():
 
     try:
         for channel in ('color', 'depth'):
-            node.create_subscription(CameraInfo, f'/head_cam/{channel}/camera_info',
+            node.create_subscription(CameraInfo, f'{HEAD}/{channel}/camera_info',
                                      partial(update, channel), qos_profile_sensor_data)
         color = message_filters.Subscriber(node, CompressedImage, COLOR, qos_profile=qos_profile_sensor_data)
         depth = message_filters.Subscriber(node, Image, DEPTH, qos_profile=qos_profile_sensor_data)

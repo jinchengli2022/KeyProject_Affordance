@@ -4,6 +4,10 @@
 
 SAM 3 按物体名称定位前景。PartGLEE 在前景裁剪内生成部件候选，Valen-4B 根据物体、操作和每个部件的三张图判断其功能。程序把通过阈值的部件映射回原图并取并集。未检测到目标时返回空 mask。
 
+## 分支和部署
+
+当前 `server` 分支保留研发工具、三种入口、实验和测试。[`robot` 分支](https://github.com/jinchengli2022/KeyProject_Affordance/tree/robot)面向 RealMan Orin 设备，只有两个本机入口。更新经真机验证后单独发布，详见[真机发布与回退](doc/robot-release.md)。
+
 ## 快速开始
 
 在项目根目录选择一个入口运行。机器人上直接选用原版或优化版脚本。三个入口都提供实时网页和 3D 点云。
@@ -45,6 +49,7 @@ bash scripts/infer_realtime_realman_head_rgbd.sh --object fridge --action open -
 | 目录 | 用途 |
 |---|---|
 | `scripts/` | 机器人原版、机器人优化版和推理服务器三个手动启动入口 |
+| `src/deploy/` | 构建机器人部署版本的文件清单和说明 |
 | `src/launch/` | 共用推理启动逻辑、机器人环境和 Mac 采集辅助脚本 |
 | `src/affordance_jev/realtime/` | 相机传输、网页、三模型调度、SAM 3、YOLOE 和 Valen 推理 |
 | `src/affordance_jev/segmentation/` | PartGLEE 推理、部件筛选和原图坐标映射 |

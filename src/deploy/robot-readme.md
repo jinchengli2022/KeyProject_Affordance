@@ -1,0 +1,32 @@
+# RealMan Orin 本机推理
+
+在机器人上进入 `~/ke2/affordance`，选择一个入口手动运行。按 Ctrl+C 退出后再切换。
+
+| 版本 | 命令 | 适用场景 |
+| --- | --- | --- |
+| 原版 | `bash scripts/infer_realman_on_robot_original.sh` | 保留原始分辨率和提示词 |
+| 优化版 | `bash scripts/infer_realman_on_robot_optimized.sh` | 优先降低等待时间，分割结果可能有变化 |
+
+本机 ROS 2 订阅头部 RGB-D，Orin GPU 0 执行推理。两个版本默认用 SAM 3 获取前景、PartGLEE 分割部件、Valen 判断功能区域。可追加 `--foreground yoloe`、`--paused`、`--record` 或 `--direct-object --object "refrigerator door"`。用 `--dry-run` 只检查路径和配置。
+
+网页默认在机器人 `127.0.0.1:8804`。远程查看时在客户端运行 `ssh -NT -L 127.0.0.1:18804:127.0.0.1:8804 realman@100.112.198.97`，打开 [实时网页](http://127.0.0.1:18804)。日志和手动结果在 `data/runs/`，逐帧记录在 `data/realman_head_rgbd/`。点云坐标系为相机光学坐标系。
+
+## Python 接口
+
+从项目根目录调用。输入为 RGB 图片路径、PIL 图片或 NumPy 数组。以下示例需把 `rgb.jpg` 替换为现有图片。
+
+```bash
+(
+  source src/launch/realman_env.sh
+  "$CONDA_ROOT/envs/partglee/bin/python" - <<'PY'
+from API import Affordance
+with Affordance(profile="orin") as model:
+    result = model.predict("rgb.jpg", "bottle", "grasp")
+    print(result["mask"].sum(), result["seconds"])
+PY
+)
+```
+
+## 部署依赖
+
+使用机器人已有 ROS 2 环境、`~/ke2/affordance/.runtime/envs/{partglee,valen-4b-sft}`、`model/` 权重和本机编译的 Detectron2、MultiScaleDeformableAttention 扩展。它们均独立于 Git 管理。版本可用 `git status -sb` 和 `git rev-parse HEAD` 核对。部署与回退步骤见 [server 分支部署说明](https://github.com/jinchengli2022/KeyProject_Affordance/blob/server/doc/robot-release.md)。

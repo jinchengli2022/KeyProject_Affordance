@@ -197,7 +197,7 @@ function render(data) {
   if (defaults && (!initialized || (!dirty && oldRevision !== data.revision))) fill(data.settings);
   const camera = data.camera, model = data.model, result = data.result;
   const robot = camera.source === 'realman-head-rgbd';
-  text('source-title', robot ? 'RealMan 头部相机' : camera.source === 'ssh' ? '远程 RealSense' : 'RGB 图像');
+  text('source-title', robot ? 'RealMan 头部相机' : camera.source === 'image' ? '本地 RGB 图像' : 'RGB 相机');
   text('serial-label', robot ? '光学坐标系' : '序列号');
   state('camera-dot', camera.connected); state('model-dot', model.state === 'ready');
   text('camera-status', camera.connected ? (camera.source === 'image' ? '本地 RGB 检查模式' : '相机已连接') : '等待相机 / 连接中断');

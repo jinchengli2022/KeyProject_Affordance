@@ -75,9 +75,9 @@ bash scripts/infer_realtime_realman_head_rgbd.sh \
 bash scripts/infer_realtime_realman_head_rgbd.sh --record
 ```
 
-默认通过 SSH 连接 `realman@100.101.162.10:22`。订阅代码直接传给机器人的系统 Python，读取已有的 ROS 2 环境。两种启动方式均在 `/home/realman/ssd/ljc/camera/` 下管理相机进程的临时目录、用户目录、DDS 回环通信配置和 ROS 日志。按 Ctrl+C 会结束本次订阅。
+当前机器人为 `realman@100.112.198.97`。在服务器运行时通过 SSH 启动机器人系统 Python 订阅。机器人本机推理直接启动订阅，无需 SSH。新机加载 `/opt/ros/humble/setup.bash` 和 `/rm_app/rm_robot_ws/install/setup.bash`，使用本机 ROS 2 通信。相机进程的临时目录、用户目录和 ROS 日志位于 `~/ke2/affordance/.runtime/camera/`。按 Ctrl+C 结束本次订阅。
 
-程序读取 `/head_cam/color/image_raw/compressed` 和 `/head_cam/depth/image_raw`，根据 ROS 消息时间戳配对，使用两路 `camera_info` 记录标定。真机发布 640×480 的 JPEG 和 16UC1 深度图，两路均位于 `head_cam_color_optical_frame`。默认每秒最多回传 5 对，可用 `--fps` 调整传输上限。分辨率和相机曝光由机器人已有的发布节点决定。
+新机读取 `/head_wide_cam/color/image_raw/compressed` 和 `/head_wide_cam/depth/image_raw`，根据 ROS 消息时间戳配对。两路 `camera_info` 均为 1280×720，坐标系均为 `head_wide_cam_color_optical_frame`。彩色图为 JPEG，深度图为 16UC1。默认每秒最多传 5 对，可用 `--fps` 调整。旧机的 `rm_robot_bringup` 环境保留 `/head_cam` 订阅。
 
 两种模式都使用 RGB 进行推理。网页的“下载深度 PNG”对应当前显示的结果帧。勾选“开启记录”或启动时加 `--record` 后，每次推理的 RGB、16 位无损 `depth.png`、掩膜及 `result.json` 存入 `data/realman_head_rgbd/<会话>/frame_<序号>/`。`result.json` 的 `camera` 字段包含两路时间戳、时间差、深度单位和相机标定。手动点击“保存本次结果”也会保存同帧深度。
 
@@ -102,7 +102,9 @@ RGB-D 模式的网页在两张预览图下方提供 WebGL 点云窗口。折叠�
 
 ### 机器人本机运行
 
-在机器人项目根目录 `~/ssd/ljc/KeyProjcet_Affordance` 下选择一个脚本。两版均使用本机 ROS 2 相机和 GPU 0，默认使用 SAM 3，监听 `127.0.0.1:8804`。切换前按 Ctrl+C 停止当前服务。
+设备正式目录使用 [robot 部署分支](./robot-release.md)，仅提供两个本机入口。本文的基准测试、导出、回放和服务器命令在独立的 `server` 研发目录执行，避免将开发工具复制到正式目录。
+
+在机器人项目根目录 `~/ke2/affordance` 下选择一个脚本。两版均使用本机 ROS 2 相机和 GPU 0，默认使用 SAM 3，监听 `127.0.0.1:8804`。切换前按 Ctrl+C 停止当前服务。
 
 | 版本 | 手动启动命令 | 网页日志中的配置 |
 | --- | --- | --- |
@@ -112,18 +114,18 @@ RGB-D 模式的网页在两张预览图下方提供 WebGL 点云窗口。折叠�
 远程访问时，在客户端终端运行以下命令并保持 SSH 会话打开。示例启动优化版，网页转发到客户端的 [18804 端口](http://127.0.0.1:18804/)。使用原版时把脚本名换成 `infer_realman_on_robot_original.sh`。
 
 ```bash
-ssh -t -L 127.0.0.1:18804:127.0.0.1:8804 realman@100.101.162.10 \
-  'cd ~/ssd/ljc/KeyProjcet_Affordance && bash scripts/infer_realman_on_robot_optimized.sh --object fridge --action open'
+ssh -t -L 127.0.0.1:18804:127.0.0.1:8804 realman@100.112.198.97 \
+  'cd ~/ke2/affordance && bash scripts/infer_realman_on_robot_optimized.sh --object fridge --action open'
 ```
 
-两个机器人入口均可追加 `--paused` 等待单次推理，或用 `--direct-object --object "refrigerator door"` 直出门面实例。为兼容已有操作，服务器入口 `infer_realtime_realman_head_rgbd.sh` 在机器人部署目录下运行时仍会转入本机优化版。
+两个机器人入口均可追加 `--paused` 等待单次推理，或用 `--direct-object --object "refrigerator door"` 直出门面实例。在 `server` 研发分支中，为兼容已有操作，服务器入口 `infer_realtime_realman_head_rgbd.sh` 在机器人部署目录下运行时仍会转入本机优化版。
 
 ### Orin 推理速度与配置切换
 
 打开网页后可在日志中确认当前配置。等待模型就绪，在暂停状态点“单次推理”，或开启自动推理。相机采集独立运行，加载模型期间可切换到实时点云。
 
 ```bash
-cd ~/ssd/ljc/KeyProjcet_Affordance
+cd ~/ke2/affordance
 bash scripts/infer_realman_on_robot_optimized.sh --object bottle --action grasp --paused --keep-warm
 ```
 
@@ -141,7 +143,7 @@ bash scripts/infer_realman_on_robot_optimized.sh --object bottle --action grasp 
 
 两种配置都保留最多 6 个候选，按原来的 0.5 概率阈值判断功能区域。每帧重新计算三模型结果，输出恢复到原始图像尺寸。输入尺寸和提示词变化可能影响小部件和掩膜边缘。双门直出只运行所选的前景模型，计时与功能识别分开。[推理配置](../src/affordance_jev/realtime/profiles.py) · [提示词](../config/realtime_prompts.json) · [实测记录](./进展记录.md)
 
-要在机器人上复测保存帧，先退出网页推理服务，在项目根目录执行以下命令。括号把环境变量限制在本次运行中。输入目录为 12 月 16 日的 12 帧和 12 月 17 日的 9 帧，保存在机器人和推理服务器的 `data/` 下，未纳入 Git。也可换成包含一组 JPEG 的目录。
+要在机器人上复测保存帧，先退出网页推理服务，在独立的 `server` 研发目录下执行以下命令。括号把环境变量限制在本次运行中。输入目录为 12 月 16 日的 12 帧和 12 月 17 日的 9 帧，保存在机器人和推理服务器的 `data/` 下，未纳入 Git。也可换成包含一组 JPEG 的目录。
 
 ```bash
 (
@@ -187,7 +189,7 @@ python src/affordance_jev/realtime/export_yoloe.py model/yoloe/yoloe-11l-seg.pt 
 
 #### 同帧对照与网页回放
 
-在机器人项目根目录执行。输入保存在 `data/runs/20261217_foreground/eval_input`，含 21 张机器人图、50 张转台图及对应的 v2 标注。原始测试运行于独立的临时目录。以下命令为新一轮测试创建独立输出。
+在机器人上独立的 `server` 研发目录执行。输入保存在 `data/runs/20261217_foreground/eval_input`，含 21 张机器人图、50 张转台图及对应的 v2 标注。原始测试运行于独立的临时目录。以下命令为新一轮测试创建独立输出。
 
 ```bash
 (
@@ -214,30 +216,33 @@ python src/affordance_jev/realtime/export_yoloe.py model/yoloe/yoloe-11l-seg.pt 
 
 ### 机器人环境
 
-Orin 使用 ARM64、CUDA 12.6，推理环境使用 Python 3.10、Jetson 版 PyTorch 2.8.0 和 torchvision 0.23.0。机器人端的文件以 `~/ssd/ljc` 为根目录。
+新机使用 Jetson AGX Orin、L4T R36.4.4、CUDA 12.6、Python 3.10.22、Jetson 版 PyTorch 2.8.0 和 torchvision 0.23.0。项目目录为 `~/ke2/affordance`，位于 NVMe 分区。启动脚本按项目物理路径定位 `.runtime`，无需修改登录配置。
 
 | 路径 | 内容 |
 | --- | --- |
-| `KeyProjcet_Affordance/` | 项目、模型、推理日志与保存结果 |
-| `conda/`、`envs/partglee/`、`envs/valen-4b-sft/` | Miniconda、PartGLEE 和 Valen/SAM 3 的独立前缀环境 |
-| `home/`、`tmp/`、`pkgs/`、`logs/` | 进程私有 HOME、临时文件、Conda 包和部署日志 |
-| `cuda-include/`、`downloads/verified/` | 补充的 CUDA 12.6 开发头文件与 ARM64 版 PyTorch、torchvision、Triton 安装包 |
+| `scripts/`、`src/`、`config/`、`API/` | 由 `robot` 分支管理的推理代码和配置 |
+| `model/`、`data/` | 模型、推理日志与保存结果 |
+| `.runtime/envs/partglee/`、`.runtime/envs/valen-4b-sft/` | 两个独立的 Conda 前缀环境 |
+| `.runtime/cuda-12.6/` | 项目私有的 nvcc 和 CUDA 开发文件，结合设备已有的驱动和 CUDA 运行库使用 |
+| `.runtime/home/`、`.runtime/tmp/`、`.runtime/logs/` | 进程私有 HOME、临时文件和部署日志 |
 
-两个环境的实际包版本分别保存在 `logs/partglee-packages.txt` 和 `logs/valen-packages.txt`。权重哈希清单为 `models.sha256`，在机器人项目根目录运行 `sha256sum -c ../models.sha256` 即可核对。
+两个环境的包版本见 [PartGLEE](../config/requirements-orin-partglee.txt) 和 [Valen 与前景模型](../config/requirements-orin-valen-4b-sft.txt)。先准备 Jetson CUDA 版 torch 和 torchvision，再安装匹配清单中的依赖。新机使用独立的本地副本。系统 Python 只用于相机进程。重建步骤和真机验收见[真机发布](robot-release.md)。
 
-启动脚本直接使用环境的 Python，无需修改登录配置。ROS 2 订阅在独立进程中使用系统 Python 及产品自带环境，只读取现有相机话题。重编译扩展时在机器人执行以下命令。
+核对权重、重编译两个扩展时在机器人执行以下命令。
 
 ```bash
-cd ~/ssd/ljc
-root="$PWD"
-export HOME="$root/home" TMPDIR="$root/tmp" CPATH="$root/cuda-include"
-export CUDA_HOME=/usr/local/cuda CUDA_VISIBLE_DEVICES=0 TORCH_CUDA_ARCH_LIST=8.7
-export PATH="$root/envs/partglee/bin:$CUDA_HOME/bin:$PATH" LD_LIBRARY_PATH="$CUDA_HOME/lib64"
-export FORCE_CUDA=1 MAX_JOBS=3 CFLAGS="-O2 -g0" CXXFLAGS="-O2 -g0"
-cd KeyProjcet_Affordance/src/third_party/PartGLEE
-python setup.py build_ext --inplace
-cd projects/PartGLEE/partglee/models/pixel_decoder/ops
-python setup.py build_ext --inplace
+cd ~/ke2/affordance
+sha256sum -c .runtime/models.sha256
+(
+  set -e
+  source src/launch/realman_env.sh
+  export PATH="$CONDA_ROOT/envs/partglee/bin:$PATH" TORCH_CUDA_ARCH_LIST=8.7
+  export FORCE_CUDA=1 MAX_JOBS=3 CFLAGS="-O2 -g0" CXXFLAGS="-O2 -g0"
+  cd src/third_party/PartGLEE
+  python setup.py build_ext --inplace
+  cd projects/PartGLEE/partglee/models/pixel_decoder/ops
+  python setup.py build_ext --inplace
+)
 ```
 
 ## Mac RGB 采集与 TCP 模式

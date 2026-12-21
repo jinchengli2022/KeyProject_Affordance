@@ -1,0 +1,84 @@
+"""Run on a staged RealMan checkout via SSH stdin. Only subscribe to the camera."""
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import time
+from urllib.error import URLError
+from urllib.request import Request, urlopen
+
+
+def check_entry(name, expected, *args):
+    script = f"scripts/infer_realman_on_robot_{name}.sh"
+    cfg = json.loads(subprocess.check_output(["bash", script, *args, "--dry-run"]))
+    assert cfg["paths_and_config"] == "ok" and cfg["gpu"] == "0"
+    assert cfg["profile"] == expected and cfg["source"] == "realman-head-rgbd"
+    print(script, cfg["profile"], cfg["foreground_selector"]["method"], flush=True)
+    return script
+
+
+def check_frame(image):
+    # Always run all three stages, even when the live scene has no target.
+    from API import Affordance
+    for profile, source in (("standard", "sam3"), ("orin", "sam3"), ("orin", "yoloe")):
+        with Affordance(profile=profile, foreground=source) as model:
+            result = model.predict(image, "bottle", "grasp")
+            pixels = int(result["mask"].sum())
+            print("保存帧", profile, source, pixels, result["timing"], flush=True)
+            assert pixels and all(result["timing"][k] > 0 for k in ("foreground", "parts", "functions"))
+
+
+def check_live(script, port):
+    def read(path):
+        with urlopen(f"http://127.0.0.1:{port}{path}", timeout=5) as response:
+            return response.read()
+
+    process = subprocess.Popen(["bash", script, "--web-port", str(port), "--object", "bottle",
+                                "--action", "grasp", "--paused"], stdin=subprocess.DEVNULL)
+    try:
+        # Wait for this server to bind and for a live, paired RGB-D frame.
+        deadline = time.monotonic() + 600
+        status = {}
+        requested = False
+        while time.monotonic() < deadline:
+            time.sleep(1)
+            if process.poll() is not None:
+                raise RuntimeError(f"推理服务退出，返回值 {process.returncode}")
+            try:
+                status = json.loads(read("/api/status"))
+            except URLError:
+                continue
+            if status["model"]["state"] == "error":
+                raise RuntimeError(status["model"]["error"])
+            if status["camera"]["connected"] and not requested:
+                assert read("/") and read("/api/live/cloud.bin")
+                with urlopen(Request(f"http://127.0.0.1:{port}/api/control", data=b'{"mode":"once"}',
+                                     headers={"Content-Type": "application/json"}), timeout=5) as response:
+                    response.read()
+                requested = True
+                continue
+            result = status["result"]
+            if requested and result:
+                if result["error"]:
+                    raise RuntimeError(result["error"])
+                assert read(result["mask_url"]).startswith(b"\x89PNG")
+                assert read(f"/api/result/{result['id']}/cloud.bin")
+                print("实时 RGB-D", result["sequence"], result["mask_pixels"], result["forward_calls"], flush=True)
+                return
+        raise TimeoutError((status.get("model"), status.get("camera")))
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            process.wait(timeout=60)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("frame", type=Path, help="机器人已保存的瓶子抓握图像")
+    parser.add_argument("--port", type=int, default=18824)
+    args = parser.parse_args()
+    check_entry("original", "standard")
+    optimized = check_entry("optimized", "orin")
+    check_entry("optimized", "orin", "--foreground", "yoloe")
+    check_frame(args.frame)
+    check_live(optimized, args.port)

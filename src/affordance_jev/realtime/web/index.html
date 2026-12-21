@@ -15,7 +15,7 @@
   <main>
     <aside>
       <section>
-        <span class="eyebrow">图像来源</span><h2 id="source-title">远程相机</h2>
+        <span class="eyebrow">图像来源</span><h2 id="source-title">相机</h2>
         <p class="connection"><span id="camera-dot" class="dot"></span><span id="camera-status">等待相机</span></p>
         <dl class="device"><dt>相机</dt><dd id="device-name">—</dd><dt id="serial-label">序列号</dt><dd id="serial">—</dd>
           <dt>分辨率</dt><dd id="resolution">—</dd><dt>模型</dt><dd id="model-description">—</dd></dl>
@@ -103,7 +103,7 @@
         <div><span>图像传输带宽</span><strong id="bandwidth">—</strong></div>
         <div><span>本次推理耗时</span><strong id="inference-time">—</strong></div><div><span>结果输入距现在</span><strong id="result-age">—</strong></div>
       </div>
-      <p class="hint">推理帧率统计后端完成结果；显示帧率统计本页实际更新的结果。右侧 mask 始终叠加在其实际输入帧上。首次推理含预热；耗时不含模型加载和 SSH 传输。</p>
+      <p class="hint">推理帧率统计后端完成结果。显示帧率统计本页实际更新的结果。右侧 mask 始终叠加在其实际输入帧上。首次推理含预热。耗时不含模型加载和相机采集。</p>
       <div id="error" class="error" role="alert" hidden></div>
       <div class="result-toolbar">
         <p id="result-description">输入 RGB、物体名称和操作名称。</p>
