@@ -1,5 +1,5 @@
 # 由机器人入口在子 shell 中加载。环境变量只作用于当前进程及其子进程。
-project="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+project="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 root=/home/realman/ssd/ljc
 [[ "$project" == "$root/"* ]] || { echo "请从 $root 下的机器人项目运行本脚本。" >&2; exit 1; }
 cd "$project"
@@ -11,3 +11,9 @@ export LD_LIBRARY_PATH="$CUDA_HOME/lib64" PATH="$CUDA_HOME/bin:/usr/bin:/bin"
 export CPATH="$root/cuda-include"
 mkdir -p "$HOME" "$TMPDIR"
 export PYTHONPATH="$project/src" PYTHONUTF8=1
+
+start_realman_inference() {
+  export AFFORDANCE_ROBOT_PROFILE="$1"
+  shift
+  exec bash "$project/src/launch/realtime.sh" --realman-local --web-host 127.0.0.1 "$@"
+}

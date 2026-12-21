@@ -6,42 +6,47 @@ SAM 3 按物体名称定位前景。PartGLEE 在前景裁剪内生成部件候�
 
 ## 快速开始
 
-在推理服务器的项目根目录手动运行。当前机器已备好模型和两个 Conda 环境。新机器的依赖、CUDA 扩展和权重目录见 [部署说明](doc/setup.md)。
+在项目根目录选择一个入口运行。机器人上直接选用原版或优化版脚本。三个入口都提供实时网页和 3D 点云。
+
+| 推理设备 | 手动启动命令 | 相机接入 | 默认配置 |
+| --- | --- | --- | --- |
+| 机器人，优化前 | `bash scripts/infer_realman_on_robot_original.sh` | 本机 ROS 2 订阅 | `standard` |
+| 机器人，优化后 | `bash scripts/infer_realman_on_robot_optimized.sh` | 本机 ROS 2 订阅 | `orin` |
+| 推理服务器 | `bash scripts/infer_realtime_realman_head_rgbd.sh` | 通过 SSH 读取机器人头部 RGB-D | `standard` |
+
+机器人两个版本默认都使用 SAM 3。原版保留原有分辨率和提示词，优化版缩小输入并使用 CUDA Graph，分割结果可能变化。[查看配置对比](doc/setup.md#orin-推理速度与配置切换)。两个脚本默认都用 8804 端口，切换前按 Ctrl+C 停止当前服务。
+
+例如，在推理服务器上识别冰箱开门区域，启动后在网页点击“单次推理”。
 
 ```bash
-# 检查模型路径和配置
-bash scripts/infer_realtime_remote_sam3_evidence.sh --dry-run
-
-# 本机示例。打开网页，点击「单次推理」
-bash scripts/infer_realtime_remote_sam3_evidence.sh --source-image data/example/bottle.png --paused
-
-# 或从远端 RealSense 读取 RGB，自动推理并记录每次结果
-bash scripts/infer_realtime_remote_sam3_evidence.sh --record
+bash scripts/infer_realtime_realman_head_rgbd.sh --object fridge --action open --paused
 ```
 
-打开 [实时网页](http://127.0.0.1:8804)。可以编辑物体、操作和功能提示词，切换自动或单次推理，查看原图、前景、功能 mask 与叠加图。「运行日志」支持一键复制，「结果详情」包含实际模型请求、部件概率和耗时。
+三个入口均可追加 `--dry-run` 检查路径和配置，追加 `--record` 记录每次推理。前景模型默认使用 SAM 3，已部署 YOLOE 权重时可追加 `--foreground yoloe`。更多参数见 `--help`。
 
-“物体与操作”中的“按物体名称直出（SAM 3）”默认关闭。打开后，只按目标物体名称分割实例；例如输入 `refrigerator door` 可分别查看冰箱各扇门。启动时可用 `--direct-object --object "refrigerator door"` 选中此模式。
+在运行推理的机器上打开[实时网页](http://127.0.0.1:8804)。机器人默认只监听回环地址，远程访问请按[机器人启动和端口转发说明](doc/setup.md#机器人本机运行)操作。网页支持编辑查询和提示词、切换自动或单次推理、查看分割结果和复制日志。
+
+打开“按物体名称直出”可只用前景模型识别各个实例。例如启动时追加 `--direct-object --object "refrigerator door"` 可分别识别冰箱的各扇门。
 
 ## RealMan 彩色点云
 
-在推理服务器上手动运行 `bash scripts/infer_realtime_realman_head_rgbd.sh --object fridge --action open`。打开网页的「3D 点云」，可查看同帧识别叠加、单独查看识别区域、切换实时点云或下载彩色 PLY。支持拖动旋转、滚轮缩放、右键平移。
-
-在机器人本机运行请使用 `bash scripts/infer_realman_on_robot.sh`。机器人使用独立的 Conda 环境和本机 ROS 2 订阅，默认网页仅监听回环地址。[机器人启动和网页访问](doc/setup.md#机器人本机运行) · [真机功能点云](doc/figures/realman_cloud_function.png) · [双门实例点云](doc/figures/realman_cloud_direct.png)
+在网页的「3D 点云」中可查看同帧识别叠加、单独查看识别区域、切换实时点云或下载彩色 PLY。支持拖动旋转、滚轮缩放、右键平移。[真机功能点云](doc/figures/realman_cloud_function.png) · [双门实例点云](doc/figures/realman_cloud_direct.png)
 
 ## 配置与结果
 
-- [推理配置](config/realtime_remote_sam3_evidence.json) 控制 SAM 3 实例选择、部件裁剪和筛选、功能判断批量大小与阈值。默认选 SAM 3 得分最高的有效实例，最多保留 6 个部件，Valen 每批 4 个，概率严格大于 0.5 时选中。
+- [推理配置](config/realtime_remote_sam3_evidence.json) 控制 SAM 3 实例选择、部件裁剪和筛选、功能判断批量大小与阈值。默认选 SAM 3 得分最高的有效实例，最多保留 6 个部件。Valen 在原版中每批最多判断 4 个部件，在优化版中一次判断全部候选，概率严格大于 0.5 时选中。
 - [提示词配置](config/realtime_prompts.json) 提供初始查询、操作参考项和三个可编辑的提示词。网页修改在当前会话生效。
-- GPU 默认编号为 3，可用 `CUDA_VISIBLE_DEVICES=0 bash scripts/infer_realtime_remote_sam3_evidence.sh` 切换。相机默认通过 SSH 连接 `127.0.0.1:2222`。其他参数见脚本的 `--help`，Mac 采集和隧道用法见 [部署说明](doc/setup.md)。
-- `data/runs/<会话>/` 保存模型日志及手动保存的结果。开启记录后，`data/realsense_sam3/<会话>/frame_<序号>/` 存放原始 JPEG、解码 RGB、前景与功能 mask、叠加图和 `result.json`。两种目录分别用 `--output` 和 `--record-dir` 覆盖。
+- 推理服务器默认使用 GPU 3，可用 `CUDA_VISIBLE_DEVICES=0 bash scripts/infer_realtime_realman_head_rgbd.sh` 切换。机器人默认使用 GPU 0。
+- `data/runs/<会话>/` 保存模型日志和手动保存的结果。开启记录后，RealMan 帧和推理结果保存在 `data/realman_head_rgbd/<会话>/frame_<序号>/`。两个目录分别用 `--output` 和 `--record-dir` 覆盖。
+- [部署说明](doc/setup.md)包含依赖、模型权重、[本地图片](doc/setup.md#本地图片)、远端 RealSense 和 Mac 相机的用法。
 
 ## 目录
 
 | 目录 | 用途 |
 |---|---|
-| `scripts/` | 手动启动推理服务器或 Mac RGB 采集 |
-| `src/affordance_jev/realtime/` | 相机传输、网页、三模型调度、SAM 3 和 Valen 推理 |
+| `scripts/` | 机器人原版、机器人优化版和推理服务器三个手动启动入口 |
+| `src/launch/` | 共用推理启动逻辑、机器人环境和 Mac 采集辅助脚本 |
+| `src/affordance_jev/realtime/` | 相机传输、网页、三模型调度、SAM 3、YOLOE 和 Valen 推理 |
 | `src/affordance_jev/segmentation/` | PartGLEE 推理、部件筛选和原图坐标映射 |
 | `src/third_party/PartGLEE/` | 推理所用的 PartGLEE、Detectron2、配置与扩展源码 |
 | `config/` | 推理参数、提示词和 Python 依赖清单 |

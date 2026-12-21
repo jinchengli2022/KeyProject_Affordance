@@ -20,8 +20,12 @@ def parse_args(argv=None):
     for name, default in realtime_paths().items():
         parser.add_argument("--" + name.replace("_", "-"), type=Path, default=default)
     parser.add_argument("--record-dir", type=Path)
-    parser.add_argument("--profile", choices=("standard", "orin"), default="standard",
-                        help="推理配置，机器人启动脚本默认使用 orin")
+    if robot_profile := os.environ.get("AFFORDANCE_ROBOT_PROFILE"):
+        parser.set_defaults(profile=robot_profile)
+        parser.description = f"RealMan 本机推理，当前脚本使用 {robot_profile} 配置。"
+    else:
+        parser.add_argument("--profile", choices=("standard", "orin"), default="standard",
+                            help="推理配置，默认使用 standard")
     parser.add_argument("--foreground", choices=("sam3", "yoloe"), default="sam3")
     parser.add_argument("--keep-warm", action="store_true",
                         help="暂停期间保持 GPU 活跃，减少间歇单次推理等待，增加待机功耗")

@@ -44,7 +44,7 @@ with Affordance(profile="orin", foreground="yoloe") as model:
 
 ```bash
 (
-  source scripts/realman_env.sh
+  source src/launch/realman_env.sh
   "$CONDA_ROOT/envs/partglee/bin/python" - <<'PY'
 from pathlib import Path
 from API import Affordance

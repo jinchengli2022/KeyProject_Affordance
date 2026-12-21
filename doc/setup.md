@@ -31,12 +31,20 @@ python -m pip install -r config/requirements-valen.txt
 | `model/clip_vit_base_patch32/` | [PartGLEE 文本编码器目录](https://huggingface.co/spaces/Junfeng5/GLEE_demo/tree/main/GLEE/clip_vit_base_patch32)，包括 pytorch_model.bin、配置和词表 |
 | `model/valen/` | [Valen-4B 固定版本](https://huggingface.co/Valen-Team/Valen-4B/tree/22366059194719ad8c4270567569e1d559491fa3)，包括三片 safetensors 及索引 |
 
+## 本地图片
+
+在推理服务器的项目根目录执行以下命令，打开网页后点击“单次推理”。本地图片、远端 RealSense 和 Mac RGB 流使用 `src/launch/realtime.sh` 选择输入源。三个 RealMan 入口已指定头部相机，无需另外启动这个脚本。
+
+```bash
+bash src/launch/realtime.sh --source-image data/example/bottle.png --paused
+```
+
 ## 远端 Linux RealSense
 
 在相机主机准备支持设备的 librealsense、`pyrealsense2`、OpenCV 和 NumPy。推理服务通过 SSH 启动该主机上的采集程序。指定地址、账户、相机环境和序列号，例如：
 
 ```bash
-bash scripts/infer_realtime_remote_sam3_evidence.sh \
+bash src/launch/realtime.sh \
   --ssh-host camera-host --ssh-port 22 --ssh-user camera-user \
   --remote-python /path/to/camera-env/bin/python --serial '' --record
 ```
@@ -48,8 +56,8 @@ bash scripts/infer_realtime_remote_sam3_evidence.sh \
 在项目根目录运行以下命令，可按物体名称直接识别冰箱的每扇门。
 
 ```bash
-bash scripts/infer_realtime_remote_sam3_evidence.sh \
-  --realman-head --direct-object --object "refrigerator door" --record
+bash scripts/infer_realtime_realman_head_rgbd.sh \
+  --direct-object --object "refrigerator door" --record
 ```
 
 在网页“目标物体名称”旁点击“冰箱门直出”，会自动填入 `refrigerator door` 并立即开启 SAM 3 直出。暂停推理时，再点“单次推理”查看结果。
@@ -94,28 +102,35 @@ RGB-D 模式的网页在两张预览图下方提供 WebGL 点云窗口。折叠�
 
 ### 机器人本机运行
 
-在客户端终端执行以下命令，保持 SSH 会话打开。命令在机器人运行推理并将网页转发到客户端的 [18804 端口](http://127.0.0.1:18804/)。按 Ctrl+C 结束。
+在机器人项目根目录 `~/ssd/ljc/KeyProjcet_Affordance` 下选择一个脚本。两版均使用本机 ROS 2 相机和 GPU 0，默认使用 SAM 3，监听 `127.0.0.1:8804`。切换前按 Ctrl+C 停止当前服务。
+
+| 版本 | 手动启动命令 | 网页日志中的配置 |
+| --- | --- | --- |
+| 优化前 | `bash scripts/infer_realman_on_robot_original.sh` | `standard` |
+| 优化后 | `bash scripts/infer_realman_on_robot_optimized.sh` | `orin` |
+
+远程访问时，在客户端终端运行以下命令并保持 SSH 会话打开。示例启动优化版，网页转发到客户端的 [18804 端口](http://127.0.0.1:18804/)。使用原版时把脚本名换成 `infer_realman_on_robot_original.sh`。
 
 ```bash
 ssh -t -L 127.0.0.1:18804:127.0.0.1:8804 realman@100.101.162.10 \
-  'cd ~/ssd/ljc/KeyProjcet_Affordance && bash scripts/infer_realman_on_robot.sh --object fridge --action open'
+  'cd ~/ssd/ljc/KeyProjcet_Affordance && bash scripts/infer_realman_on_robot_optimized.sh --object fridge --action open'
 ```
 
-已登录机器人时，在 `~/ssd/ljc/KeyProjcet_Affordance` 手动运行 `bash scripts/infer_realman_on_robot.sh`。原入口 `bash scripts/infer_realtime_realman_head_rgbd.sh` 在该目录下也会自动使用本机订阅。可追加 `--paused` 等待单次推理，或用 `--direct-object --object "refrigerator door"` 直出门面实例。默认监听机器人 `127.0.0.1:8804`。推理服务器和机器人各自使用自己的端口与结果目录。
+两个机器人入口均可追加 `--paused` 等待单次推理，或用 `--direct-object --object "refrigerator door"` 直出门面实例。为兼容已有操作，服务器入口 `infer_realtime_realman_head_rgbd.sh` 在机器人部署目录下运行时仍会转入本机优化版。
 
 ### Orin 推理速度与配置切换
 
-机器人启动脚本默认使用 `orin`。打开网页后可在日志中确认当前配置。等待模型就绪，在暂停状态点“单次推理”，或开启自动推理。相机采集独立运行，加载模型期间可切换到实时点云。
+打开网页后可在日志中确认当前配置。等待模型就绪，在暂停状态点“单次推理”，或开启自动推理。相机采集独立运行，加载模型期间可切换到实时点云。
 
 ```bash
 cd ~/ssd/ljc/KeyProjcet_Affordance
-bash scripts/infer_realman_on_robot.sh --object bottle --action grasp --paused --keep-warm
+bash scripts/infer_realman_on_robot_optimized.sh --object bottle --action grasp --paused --keep-warm
 ```
 
 首次推理包含 CUDA 预热。切换到不同长宽比的目标时，首次使用新尺寸也可能稍慢。在同一进程中继续推理即可复用模型和 CUDA Graph。
 
 - 间歇点击时可加 `--keep-warm`。前景进程空闲时每 250 毫秒将一个 GPU 标量置零，避免 GPU 掉电后重新唤醒。此选项增加待机功耗，默认关闭。退出进程后停止。
-- 连续识别可直接运行 `bash scripts/infer_realman_on_robot.sh`。按 Ctrl+C 停止后，如需用原有分辨率和提示词，运行 `bash scripts/infer_realman_on_robot.sh --profile standard`。推理服务器默认仍用 `standard`。
+- 连续识别直接运行上表中的脚本。原版和优化版共用推理代码，各自固定使用下表中的对应配置。推理服务器默认使用 `standard`。
 
 | 设置 | `standard` | `orin` |
 | --- | --- | --- |
@@ -130,7 +145,7 @@ bash scripts/infer_realman_on_robot.sh --object bottle --action grasp --paused -
 
 ```bash
 (
-  source scripts/realman_env.sh
+  source src/launch/realman_env.sh
   run="data/runs/benchmark_$(date +%Y%m%d_%H%M%S)"
   frames=data/runs/20261217_orin_speed/frames
   py="$CONDA_ROOT/envs/partglee/bin/python"
@@ -146,7 +161,7 @@ bash scripts/infer_realman_on_robot.sh --object bottle --action grasp --paused -
 机器人已部署两个前景模型。默认使用 SAM 3，适合目标种类不固定的任务。下列命令在机器人项目根目录执行，使用 YOLOE-11L、PartGLEE 和 Valen-4B。仅加载选定的前景模型。网页模型栏会显示名称。停止服务后去掉 `--foreground yoloe` 即可切回 SAM 3。
 
 ```bash
-bash scripts/infer_realman_on_robot.sh --foreground yoloe --object bottle --action grasp --paused --keep-warm
+bash scripts/infer_realman_on_robot_optimized.sh --foreground yoloe --object bottle --action grasp --paused --keep-warm
 ```
 
 [YOLOE](https://docs.ultralytics.com/models/yoloe/) 的文本提示在本项目由 MobileCLIP 离线编码。每帧按比例缩放并补边到 640 × 640，以 FP16 运行分割网络，再把实例映射回原图。默认分数下限为 0.25。功能识别选得分最高的非空前景，继续运行部件分割和逐候选判断。没有前景时直接返回空掩膜，不应把这类帧当作完整推理测速。
@@ -165,7 +180,7 @@ url=https://github.com/ultralytics/assets/releases/download/v8.3.0
 for file in yoloe-11l-seg.pt mobileclip_blt.ts; do
   curl -fL "$url/$file" -o "model/yoloe/$file"
 done
-python scripts/export_yoloe.py model/yoloe/yoloe-11l-seg.pt model/yoloe/yoloe-11l-seg.ts
+python src/affordance_jev/realtime/export_yoloe.py model/yoloe/yoloe-11l-seg.pt model/yoloe/yoloe-11l-seg.ts
 ```
 
 将这两个 `.ts` 文件放入机器人 `model/yoloe/`。可用 `--yoloe-model` 或 `YOLOE_MODEL` 指定导出的分割模型，文本编码器位于其同一目录。仅使用 SAM 3 时无需这两个文件。
@@ -176,7 +191,7 @@ python scripts/export_yoloe.py model/yoloe/yoloe-11l-seg.pt model/yoloe/yoloe-11
 
 ```bash
 (
-  source scripts/realman_env.sh
+  source src/launch/realman_env.sh
   run=data/runs/foreground_$(date +%Y%m%d_%H%M%S)
   frames=data/runs/20261217_foreground/eval_input
   py="$CONDA_ROOT/envs/partglee/bin/python"
@@ -192,7 +207,7 @@ python scripts/export_yoloe.py model/yoloe/yoloe-11l-seg.pt model/yoloe/yoloe-11
 
 ```bash
 (
-  source scripts/realman_env.sh
+  source src/launch/realman_env.sh
   "$CONDA_ROOT/envs/partglee/bin/python" test/replay_rgbd.py data/runs/20261216_realman_4090 --foreground yoloe --keep-warm
 )
 ```
@@ -230,7 +245,7 @@ python setup.py build_ext --inplace
 在 Mac 上准备带 OpenCV、PyObjC AVFoundation 的 Python 环境，并允许终端使用相机。在 Mac 的项目根目录启动采集：
 
 ```bash
-CAMERA_PYTHON=/path/to/camera-env/bin/python bash scripts/capture_mac_rgb.sh --device realsense
+CAMERA_PYTHON=/path/to/camera-env/bin/python bash src/launch/capture_mac_rgb.sh --device realsense
 ```
 
 采集端绑定本机 18814 端口，状态、PID 和检查图写入 `data/mac_camera/`。在 Mac 的另一个终端建立 SSH 转发，将 `user@inference-server` 替换为推理服务器的登录地址：
@@ -244,7 +259,7 @@ ssh -NT -o ExitOnForwardFailure=yes \
 在服务器的项目根目录运行：
 
 ```bash
-bash scripts/infer_realtime_remote_sam3_evidence.sh --camera-tcp-port 2224 --web-host 127.0.0.1 --record
+bash src/launch/realtime.sh --camera-tcp-port 2224 --web-host 127.0.0.1 --record
 ```
 
 在 Mac 浏览器打开 [实时网页](http://127.0.0.1:18804)。推理服务器、SSH 和采集进程均由各自终端的 Ctrl+C 停止。

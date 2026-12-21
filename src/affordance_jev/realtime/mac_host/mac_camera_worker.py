@@ -56,7 +56,7 @@ def main():
         ready.wait(45)
         authorization = av.AVCaptureDevice.authorizationStatusForMediaType_(av.AVMediaTypeVideo)
         if authorization == 0:
-            report('permission_denied', '相机权限尚未授予。请在 Mac 本机 Terminal 执行 scripts/capture_mac_rgb.sh 并允许相机访问；SSH 会话无法代替图形授权。', args.device)
+            report('permission_denied', '相机权限尚未授予。请在 Mac 本机 Terminal 执行 bash src/launch/capture_mac_rgb.sh 并允许相机访问。SSH 会话无法代替图形授权。', args.device)
             raise SystemExit(77)
     if authorization in (1, 2):
         report('permission_denied', '相机权限被拒绝：请在 macOS 隐私与安全性→相机中允许启动脚本的终端应用。', args.device)

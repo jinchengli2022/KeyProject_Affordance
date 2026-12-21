@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# 手动启动。连接配置可通过下列环境变量或命令行参数覆盖。
-# RealMan 冰箱门直出：--realman-head --direct-object --object "refrigerator door"
+# RealMan 各入口共用的推理环境和参数。相机来源由调用方指定。
 set -euo pipefail
-PROJECT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+PROJECT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 CONDA_ROOT="${CONDA_ROOT:-$HOME/miniconda3}"
 PARTGLEE_PYTHON="${PARTGLEE_PYTHON:-$CONDA_ROOT/envs/partglee/bin/python}"
 VALEN_PYTHON="${VALEN_PYTHON:-$CONDA_ROOT/envs/valen-4b-sft/bin/python}"
