@@ -1,0 +1,17 @@
+scripts/infer_realman_on_robot_original.sh standard sam3
+scripts/infer_realman_on_robot_optimized.sh orin sam3
+通过本机 ROS 2 订阅 RealMan 头部相机
+推理配置 · orin
+网页：http://127.0.0.1:18824（监听 127.0.0.1）
+可在网页编辑查询与 Valen prompt。Ctrl+C 释放相机及所有模型进程。
+正在加载 partglee…
+[相机] 订阅 /head_wide_cam/color/image_raw/compressed 和 /head_wide_cam/depth/image_raw，最多传输 5 对/秒
+请求单次推理
+正在加载 valen…
+正在加载 sam3…
+模型已就绪；首次推理包含 CUDA 内核预热。
+帧 407 · bottle / grasp · 15.059s · 3894 px
+实时 RGB-D 407 3894 {'foreground': 1, 'parts': 1, 'functions': 1}
+历史图像、掩膜、深度逐字节一致，日志可读 20261221T055654Z_eac762-1
+
+正在关闭相机订阅并释放 GPU…
