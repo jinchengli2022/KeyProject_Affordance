@@ -89,6 +89,9 @@ class Runtime:
         self.camera_error = None
         self.model_state, self.model_message, self.model_error = "loading", "等待加载模型", None
         self.sequence = self.revision = self.completed = 0
+        self.timed_count = 0
+        self.total_inference_seconds = 0.0
+        self.latest_inference = None
         self.running, self.once, self.busy = not args.paused, False, None
         self.auto_epoch = 0
         self.auto_started = None
@@ -313,6 +316,12 @@ class Runtime:
         preview_seconds = time.monotonic() - tick
         with self.condition:
             trigger = query.trigger if query else ("auto" if auto_epoch is not None else "web")
+            # Count each completed prediction once, even when clients skip frames or reload.
+            if prediction["error"] is None:
+                self.timed_count += 1
+                self.total_inference_seconds += prediction["seconds"]
+                self.latest_inference = {"seconds": prediction["seconds"], "sequence": frame.sequence,
+                                         "trigger": trigger}
             if trigger == "auto" and (revision != self.revision or self.stop.is_set()):
                 return
             self.completed += 1
@@ -455,6 +464,11 @@ class Runtime:
                           "error": self.model_error, "foreground": self.foreground_name,
                           "name": f"{self.foreground_name} 物体直出" if self.settings["direct_object"]
                           else f"{self.foreground_name} 前景＋PartGLEE 部件＋Valen 功能"},
+                "inference_timing": {
+                    "count": self.timed_count,
+                    "average_seconds": self.total_inference_seconds / self.timed_count if self.timed_count else None,
+                    "latest": self.latest_inference,
+                },
                 "auto_inference": {"fps": auto_fps, "completed": self.auto_completed,
                                    "window_seconds": INFERENCE_FPS_WINDOW, "elapsed_seconds": elapsed},
                 "settings": deepcopy(self.settings), "revision": self.revision,
@@ -615,13 +629,12 @@ def make_server(runtime):
             self.request_start = time.monotonic()
             path = urlsplit(self.path).path
             try:
-                if path in ("/", "/app.js", "/frames.js", "/timeline.js", "/history.js", "/pointcloud.js",
+                if path in ("/", "/app.js", "/frames.js", "/history.js", "/pointcloud.js",
                             "/style.css", "/fonts/live-ui.woff"):
                     filename, mime = {
                         "/": ("index.html", "text/html; charset=utf-8"),
                         "/app.js": ("app.js", "text/javascript; charset=utf-8"),
                         "/frames.js": ("frames.js", "text/javascript; charset=utf-8"),
-                        "/timeline.js": ("timeline.js", "text/javascript; charset=utf-8"),
                         "/history.js": ("history.js", "text/javascript; charset=utf-8"),
                         "/pointcloud.js": ("pointcloud.js", "text/javascript; charset=utf-8"),
                         "/style.css": ("style.css", "text/css; charset=utf-8"),

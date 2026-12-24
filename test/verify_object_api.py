@@ -71,6 +71,9 @@ def verify(folder):
             assert app.backend.events.count("load") == 1
             assert app.settings == original and not app.running and not app.once and not app.latest_id
             assert len(app.history.entries("recent", 1)["items"]) == 3
+            stats = app.status()["inference_timing"]
+            assert stats["count"] == 3 and stats["latest"]["trigger"] == "api"
+            assert abs(stats["average_seconds"] - 0.09) < 1e-9
             for r, target in zip(results, ("refrigerator door", "cup", "bottle")):
                 seq = r["sequence"]
                 assert seq % 3 == 2 and min(r["color_stamp_ns"], r["depth_stamp_ns"]) >= r["requested_ns"]

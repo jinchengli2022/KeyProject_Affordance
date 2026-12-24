@@ -114,9 +114,18 @@ window.frameViewer.onPaint = (result, epoch) => {
     renderDisplayStats();
   }
 };
-function render(data, sampleAt = performance.now()) {
+const triggerNames = {web: '网页手动', api: 'API', auto: '自动推理'};
+function renderInferenceTiming(timing) {
+  const latest = timing?.latest;
+  const seconds = value => value == null ? '—' : value.toFixed(3) + ' s';
+  text('average-inference-time', seconds(timing?.average_seconds));
+  text('inference-samples', timing ? `本次服务 · ${timing.count} 次` : '服务连接中断');
+  text('latest-inference-time', seconds(latest?.seconds));
+  text('latest-inference-source', latest ? `${triggerNames[latest.trigger]} · #${latest.sequence}` :
+    timing ? '等待首次推理' : '服务连接中断');
+}
+function render(data) {
   if (status && data.session !== status.session) status = null;
-  data.sampleAt = sampleAt;
   if (!recordingPending) {
     $('record').checked = !!data.recording?.enabled;
     $('record').disabled = false;
@@ -159,6 +168,7 @@ function render(data, sampleAt = performance.now()) {
   text('camera-status', camera.connected ? (camera.source === 'image' ? '本地 RGB 检查模式' : '相机已连接') : '等待相机 / 连接中断');
   text('model-status', model.state === 'error' ? '模型加载失败' : model.message);
   text('fps', `${camera.fps.toFixed(1)} FPS`); text('bandwidth', `${camera.mbps.toFixed(2)} Mbps`);
+  renderInferenceTiming(data.inference_timing);
   const auto = data.auto_inference;
   text('inference-fps', data.running && auto ? `${auto.fps.toFixed(2)} FPS` : '—');
   text('inference-count', !auto ? '重启服务以启用统计' : !data.running ? '自动推理未开启' :
@@ -177,7 +187,7 @@ function render(data, sampleAt = performance.now()) {
   else if (model.state === 'error') task = '请检查页面错误及运行日志';
   else if (data.pending_once) task = '网页手动查询 · 等待取帧或推理';
   else if (data.busy) {
-    const source = {web: '网页手动', api: 'API', auto: '自动推理'}[data.busy.trigger];
+    const source = triggerNames[data.busy.trigger];
     task = `${source} · 帧 #${data.busy.sequence} · ${data.busy.elapsed_seconds.toFixed(1)} s`;
   }
   else if (!camera.connected) task = '等待相机恢复后再读取新帧';
@@ -332,13 +342,13 @@ async function poll() {
       }
       $('reset-prompts').disabled = false;
     }
-    const sent = performance.now();
     const response = await fetch('/api/status', {cache: 'no-store'});
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    render(await response.json(), (sent + performance.now()) / 2);
+    render(await response.json());
     connected = true;
   } catch (error) {
     text('model-status', '网页服务连接中断'); state('model-dot', false); state('camera-dot', false);
+    renderInferenceTiming(null);
     text('inference-fps', '—'); text('inference-count', '服务连接中断');
     resetDisplayStats(false); renderDisplayStats(); text('display-count', '服务连接中断');
     text('error', error.message); $('error').hidden = false;

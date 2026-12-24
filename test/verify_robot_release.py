@@ -55,7 +55,9 @@ def check_live(script, port):
             if status["model"]["state"] == "error":
                 raise RuntimeError(status["model"]["error"])
             if status["camera"]["connected"] and not requested:
-                assert b'frame' in read("/") and read("/frames.js") and read("/timeline.js")
+                html = read("/")
+                assert b'average-inference-time' in html and b'latest-inference-time' in html
+                assert b'timeline.js' not in html and read("/frames.js")
                 assert read("/api/live.jpg").startswith(b"\xff\xd8") and read("/api/live/cloud.bin")
                 with urlopen(Request(f"http://127.0.0.1:{port}/api/control", data=b'{"mode":"once"}',
                                      headers={"Content-Type": "application/json"}), timeout=5) as response:
@@ -66,6 +68,9 @@ def check_live(script, port):
             if requested and result and not status["busy"]:
                 if result["error"]:
                     raise RuntimeError(result["error"])
+                timing = status["inference_timing"]
+                assert timing["count"] == 1 and timing["average_seconds"] == result["seconds"]
+                assert timing["latest"]["trigger"] == "web" and timing["latest"]["seconds"] == result["seconds"]
                 assert read(result["mask_url"]).startswith(b"\x89PNG")
                 packet = gzip.decompress(read(result["cloud_url"]))
                 offset = 4 + struct.unpack_from("<I", packet)[0]
@@ -94,7 +99,10 @@ def check_live(script, port):
                     assert r["object"] == target and r["action"] == (None if name == "冰箱" else "grasp")
                     assert r["mask"].shape == r["depth"].shape == r["rgb"].shape[:2]
                     assert r["xyz"].shape[1] == 3
-                    assert json.loads(read("/api/status"))["session"] == status["session"]
+                    current = json.loads(read("/api/status"))
+                    assert current["session"] == status["session"]
+                    assert current["inference_timing"]["latest"] == {
+                        "trigger": "api", "sequence": r["sequence"], "seconds": r["seconds"]}
                     latest = json.loads(read("/api/history"))["items"][0]
                     assert latest["trigger"] == "api" and latest["sequence"] == r["sequence"]
                     print(name, r["sequence"], r["result_mode"], int(r["mask"].sum()), r["seconds"], flush=True)

@@ -45,6 +45,7 @@ def publish(app, name, auto=False, error=None, empty=False, record=False):
 
 def verify(folder):
     app = runtime(folder)
+    assert app.status()["inference_timing"] == {"count": 0, "average_seconds": None, "latest": None}
     publish(app, "bottle", record=True)
     app.save("1")
     with app.history.db:
@@ -53,6 +54,9 @@ def verify(folder):
                                    (trigger, trigger, json.dumps({"trigger": trigger})))
     publish(app, "empty", empty=True)
     publish(app, "error", error="测试错误")
+    stats = app.status()["inference_timing"]
+    assert stats["count"] == 2 and stats["average_seconds"] == 0.123
+    assert stats["latest"] == {"seconds": 0.123, "sequence": 2, "trigger": "web"}
     for i in range(PER_MODE + 1):
         publish(app, f"auto-{i}", auto=True)
     assert app.result("1") is None
@@ -61,6 +65,7 @@ def verify(folder):
     app.close()
 
     app = runtime(folder)
+    assert app.status()["inference_timing"]["count"] == 0
     publish(app, "new session")
     server = make_server(app)
     threading.Thread(target=server.serve_forever, daemon=True).start()
