@@ -37,7 +37,6 @@ window.frameViewer = (() => {
     text('timing-frame', '当前结果');
     cloud.clear('等待同帧点云…');
     cloud.reset();
-    window.frameTimeline.reset();
   }
 
   function setMode(sync) {
@@ -76,7 +75,6 @@ window.frameViewer = (() => {
     const errors = [result.error, live.error].filter(Boolean);
     text('frame-error', errors.join(' · '));
     el('frame-error').hidden = !errors.length;
-    window.frameTimeline.update(state, result, live, paired);
   }
 
   async function read(url, signal, session, expected) {
@@ -168,8 +166,6 @@ window.frameViewer = (() => {
       lane.origin = timing.received - (timing.capture || 0);
       if (item) {
         lane.id = item.id;
-        lane.started = timing.received + item.inference_start_seconds * 1000;
-        lane.ready = timing.received + item.latency_seconds * 1000;
         lane.displayed = null;
         text('timing-frame', '结果 #' + seq);
         text('capture-time', ms(timing.capture));
