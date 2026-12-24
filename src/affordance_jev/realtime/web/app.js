@@ -36,13 +36,51 @@ async function post(path, data) {
   if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
   return result;
 }
+let taskClock = null;
+function resetClock() {
+  if (!taskClock) return;
+  clearInterval(taskClock.interval);
+  taskClock = null;
+  text('task-elapsed', '');
+}
+function startClock(revision, elapsed = 0) {
+  resetClock();
+  const start = performance.now() - elapsed * 1000;
+  const seconds = () => ((performance.now() - start) / 1000).toFixed(1);
+  const tick = () => text('task-elapsed', ` · 已用 ${seconds()} s`);
+  taskClock = {revision, seconds, interval: setInterval(tick, 100)};
+  tick();
+}
+function renderTask({revision, model, busy, pending_once, input, result}) {
+  // A poll from before the click can still carry the previous result.
+  if (applying && taskClock?.revision > revision) return;
+  if (taskClock && taskClock.revision !== revision) resetClock();
+  const processing = busy?.trigger === 'web' && busy.sequence === input?.sequence && !result;
+  const loading = !!result && !shown && !!taskClock;
+  const active = model.state === 'ready' && (pending_once || processing || loading);
+  if (active && !taskClock) startClock(revision, processing ? busy.elapsed_seconds : 0);
+  if (!active && !shown) resetClock();
+  let task = '点击单次推理获取新图像';
+  if (model.state !== 'ready') task = model.message;
+  else if (processing) task = `第 ${busy.sequence} 帧 · 正在推理`;
+  else if (pending_once) task = input ? '输入已就绪，等待推理' : '正在获取输入图像…';
+  else if (loading) task = `第 ${result.sequence} 帧 · 正在显示结果`;
+  else if (busy?.trigger === 'api') task = `API 正在处理第 ${busy.sequence} 帧`;
+  else if (result) task = `第 ${result.sequence} 帧 · 推理耗时 ${result.seconds.toFixed(3)} s`;
+  $('task-elapsed').hidden = !active && busy?.trigger === 'api';
+  if (!shown) text('result-placeholder', loading ? '正在显示结果…' : processing ? '正在推理…' :
+    input && pending_once ? '等待推理…' : '等待识别结果');
+  if ($('task-phase').textContent !== task) text('task-phase', task);
+}
 async function apply(mode) {
   if (applying) return;
   const sent = settingsFromForm();
   applying = true;
   if (mode === 'once') {
     $('once').disabled = true;
-    text('task-status', '正在获取输入图像…');
+    text('task-phase', '正在获取输入图像…');
+    $('task-elapsed').hidden = false;
+    startClock(status.revision + 1);
   }
   markDirty(dirty);
   try {
@@ -52,6 +90,7 @@ async function apply(mode) {
     render(data);
     notice(mode === 'once' ? '' : '设置已应用。');
   } catch (error) {
+    if (mode === 'once') resetClock();
     $('direct-object').checked = !!status?.settings.direct_object;
     notice(error.message);
   }
@@ -69,6 +108,12 @@ function clearResult() {
 }
 window.frameViewer.onResult = result => {
   shown = result;
+  if (taskClock?.revision === result.revision && taskClock.interval) {
+    clearInterval(taskClock.interval);
+    taskClock.interval = null;
+    text('task-elapsed', ` · 总用时 ${taskClock.seconds()} s`);
+    renderTask(status);
+  }
   $('result-placeholder').hidden = true; $('result-badge').hidden = false;
   text('result-frame', `结果帧 #${result.sequence}`);
   text('result-badge', `推理耗时 ${result.seconds.toFixed(3)} s`);
@@ -105,7 +150,10 @@ function renderInferenceTiming(timing) {
     timing ? '等待首次推理' : '服务连接中断');
 }
 function render(data) {
-  if (status && data.session !== status.session) status = null;
+  if (status && data.session !== status.session) {
+    resetClock();
+    status = null;
+  }
   if (!recordingPending) {
     $('record').checked = !!data.recording?.enabled;
     $('record').disabled = false;
@@ -163,15 +211,7 @@ function render(data) {
   text('task-title', direct ? `${data.settings.object} · ${foreground} 直出` : `${data.settings.object} / ${data.settings.action}`);
   $('once').disabled = model.state !== 'ready' || (!camera.connected && !camera.on_demand) ||
     applying || data.busy?.trigger === 'web' || data.pending_once;
-  const processing = data.busy?.trigger === 'web' && !result;
-  let task = result ? `第 ${result.sequence} 帧 · 推理耗时 ${result.seconds.toFixed(3)} s` : '点击单次推理获取新图像';
-  if (model.state !== 'ready') task = model.message;
-  else if (processing) task = `第 ${data.busy.sequence} 帧 · 正在推理 · 已用 ${data.busy.elapsed_seconds.toFixed(1)} s`;
-  else if (data.pending_once || applying) task = data.input ? '输入已就绪，等待推理' : '正在获取输入图像…';
-  else if (data.busy) task = `API 正在处理第 ${data.busy.sequence} 帧`;
-  if (!result) text('result-placeholder', processing ? '正在推理…' :
-    data.input && data.pending_once ? '等待推理…' : '等待识别结果');
-  text('task-status', task);
+  renderTask(data);
   if (!result && shown) clearResult();
   window.frameViewer.update(data, view);
   const errors = [model.error, camera.error, result?.error, recording?.error, data.history_error].filter(Boolean);
@@ -322,6 +362,8 @@ async function poll() {
     connected = true;
   } catch (error) {
     text('model-status', '网页服务连接中断'); state('model-dot', false); state('camera-dot', false);
+    resetClock();
+    text('task-phase', '网页服务连接中断');
     renderInferenceTiming(null);
     $('once').disabled = true;
     $('record').disabled = true;
