@@ -25,7 +25,9 @@ print(result["sequence"], result["mask"].sum(), result["xyz"].shape)
 | 杯子、cup | `cup` | `grasp` 抓握区域 |
 | 牛奶瓶、bottle、milk bottle | `bottle` | `grasp` 抓握区域 |
 
-服务在接到请求后，取首对 RGB 和深度采集时间均不早于请求的同步帧，先固定帧再排队推理。相机传输和采样间隔会带来等待，10 秒内无符合条件的配对帧会抛出 `TimeoutError`。未检出目标时正常返回空掩膜。网页与 Python 共享模型，API 结果可在网页“查询历史”中回看，调用不改网页当前查询。
+服务在接到请求后，取首对 RGB 和深度采集时间均不早于请求的同步帧，先固定帧再排队推理。相机传输和采样间隔会带来等待，10 秒内无符合条件的配对帧会抛出 `TimeoutError`。未检出目标时正常返回空掩膜。网页和 Python 共用相机、模型和查询队列。网页填好物体与操作，直接点击“单次推理”即可按当前表单识别。API 仍只传 `object`，可在自动推理期间调用，不改变网页设置。
+
+在“查询历史 → 最近查询”按“网页手动”或“API”筛选，各保留最近 100 条。API 新结果会加入打开的列表，当前回看的图像保持不变。自动推理只实时显示，不进入历史，也不写入查询归档。
 
 返回字典包含 `rgb`（H×W×3 uint8）、`depth`（H×W uint16）、`intrinsics`（3×3）、`depth_scale`（米）、`mask`（布尔数组）、`instance_masks`、`overlay`（PIL 图像）和 `xyz`（掩膜内有效深度投影的相机系 N×3 米制点）。`requested_ns`、`color_stamp_ns`、`depth_stamp_ns` 为机器人端请求和采集时间，`seconds` 仅为推理耗时。默认连接 `127.0.0.1:8804`，自定义 `--web-port` 时给调用端设置同值的 `AFFORDANCE_WEB_PORT`。
 

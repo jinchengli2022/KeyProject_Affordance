@@ -88,9 +88,29 @@ def verify(folder):
                 assert "object" in str(exc)
             else:
                 raise AssertionError("unknown object accepted")
-            app.control({"mode": "once"})
+            app.control({"mode": "once", "recording": True})
             with app.condition:
-                assert app.condition.wait_for(lambda: app.latest_id, timeout=3)
+                assert app.condition.wait_for(lambda: app.latest_id and not app.busy, timeout=3)
+            web = app.result(app.latest_id)
+            assert web["info"]["trigger"] == "web" and web["frame"].sequence % 3 == 2
+            assert web["frame"].metadata["depth_stamp_ns"] >= web["info"]["requested_ns"]
+            app.control({"mode": "run"})
+            with app.condition:
+                assert app.condition.wait_for(lambda: app.auto_completed >= 2, timeout=3)
+            result = get_affordance("牛奶瓶")
+            assert app.running
+            app.control({"mode": "pause"})
+            with app.condition:
+                assert app.condition.wait_for(lambda: not app.busy, timeout=3)
+            recent = app.history.entries("recent", 0)["items"]
+            assert [it["trigger"] for it in recent] == ["api", "web"] + ["api"] * 4
+            assert recent[0]["sequence"] == result["sequence"]
+            for it in recent[:2]:
+                assert app.history.read(it["key"], "depth.png").startswith(b"\x89PNG")
+            assert app.recorded_count == 2 and len(list(app.record_dir.glob("frame_*"))) == 2
+            assert [it["trigger"] for it in app.history.entries("recorded", 0)["items"]] == ["api", "web"]
+            assert sum(" · 帧 " in line for line in app.history.lines) == 6
+            assert app.history.db.execute("SELECT count(*) FROM queries").fetchone()[0] == 6
             print("同帧 RGB-D、并发查询、直出实例、抓握、点云、历史与网页控制通过")
         finally:
             server.shutdown()

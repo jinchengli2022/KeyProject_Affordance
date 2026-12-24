@@ -89,7 +89,7 @@ dialog button, dialog .button { white-space:nowrap; padding:9px 13px; }
 .history-layout { display:grid; grid-template-columns: minmax(280px,32%) minmax(0,1fr); gap:22px; }
 .history-browser { min-width:0; display:flex; flex-direction:column; gap:10px; }
 .history-tools { gap:8px; }
-#history-filter { width:94px; flex:none; }
+#history-filter { width:110px; flex:none; }
 .history-note { font-size:12px; line-height:1.7; color:#61766b; overflow-wrap:anywhere; }
 #history-list { max-height:52vh; overflow:auto; }
 .history-row { display:grid; align-items:center; gap:7px; grid-template-columns:minmax(0,1fr) auto; width:100%;

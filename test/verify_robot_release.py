@@ -79,7 +79,7 @@ def check_live(script, port):
                 print("实时 RGB-D", result["sequence"], result["mask_pixels"], result["forward_calls"], flush=True)
                 assert b'open-history' in read("/") and read("/history.js")
                 entry = json.loads(read("/api/history"))["items"][0]
-                assert entry["trigger"] == "once" and entry["sequence"] == result["sequence"]
+                assert entry["trigger"] == "web" and entry["sequence"] == result["sequence"]
                 info = json.loads(read(f"/api/history/{entry['key']}/result.json"))["result"]
                 for key in ("rgb_url", "overlay_url", "mask_url", "depth_url", "foreground_url"):
                     assert info[key].startswith("/api/history/") and read(info[key]) == read(result[key])
@@ -95,6 +95,8 @@ def check_live(script, port):
                     assert r["mask"].shape == r["depth"].shape == r["rgb"].shape[:2]
                     assert r["xyz"].shape[1] == 3
                     assert json.loads(read("/api/status"))["session"] == status["session"]
+                    latest = json.loads(read("/api/history"))["items"][0]
+                    assert latest["trigger"] == "api" and latest["sequence"] == r["sequence"]
                     print(name, r["sequence"], r["result_mode"], int(r["mask"].sum()), r["seconds"], flush=True)
                 return
         raise TimeoutError((status.get("model"), status.get("camera")))

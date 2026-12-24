@@ -4,7 +4,7 @@
 (() => {
   const dialog = $('history');
   const views = [...dialog.querySelectorAll('[data-history-view]')];
-  const labels = {once: '单次', auto: '自动', hit: '有结果', empty: '空掩膜', error: '失败'};
+  const labels = {web: '网页手动', api: 'API', once: '旧版单次', auto: '自动推理', hit: '有结果', empty: '空掩膜', error: '失败'};
   let entries = [], selected = null, page = 0, limit = 0, skipped = 0;
   let listRequest, detailRequest;
 
@@ -27,7 +27,8 @@
     const visible = entries.filter(item => (!filter || [item.trigger, item.outcome].includes(filter)) &&
       (item.task + ' ' + item.meta).toLowerCase().includes(term));
     const count = visible.length + ' / ' + entries.length + ' 条';
-    const scope = limit ? '单次和自动各保留最近 ' + limit + ' 条' : '仅筛选已加载的记录';
+    const scope = limit ? '网页手动与 API 各保留最近 ' + limit + ' 条'
+      : $('history-source').value === 'legacy' ? '旧版单次记录未区分来源' : '仅筛选已加载的记录';
     text('history-count', count + ' · ' + scope + (skipped ? ' · 已跳过 ' + skipped + ' 条损坏记录' : ''));
     $('history-list').replaceChildren(...visible.map(item => {
       const row = document.createElement('button');
@@ -40,7 +41,7 @@
       badge.className = 'outcome ' + item.outcome;
       badge.textContent = labels[item.outcome];
       const info = document.createElement('small');
-      info.textContent = [item.time, labels[item.trigger], item.seconds.toFixed(3) + ' s'].filter(Boolean).join(' · ');
+      info.textContent = [labels[item.trigger], '#' + item.sequence, item.time, item.seconds.toFixed(3) + ' s'].filter(Boolean).join(' · ');
       row.append(name, badge, info);
       row.onclick = () => select(item);
       return row;
@@ -116,13 +117,13 @@
     }
   }
 
-  async function load(append = false) {
+  async function load(append = false, keepSelection = false) {
     listRequest?.abort();
     listRequest = new AbortController();
     const {signal} = listRequest;
     const source = $('history-source').value;
     const next = append ? page + 1 : 0;
-    if (!append) {
+    if (!append && !keepSelection) {
       resetPreview('正在读取历史…');
       entries = [];
       skipped = 0;
@@ -139,6 +140,7 @@
       page = next;
       limit = data.limit;
       skipped += data.skipped || 0;
+      if (keepSelection) entries = [];
       const keys = new Set(entries.map(item => item.key));
       entries.push(...data.items.filter(item => !keys.has(item.key)).map(describe));
       $('history-more').hidden = !data.more;
@@ -151,12 +153,18 @@
     }
   }
 
+  window.refreshRecentQueries = () => {
+    if (dialog.open && $('history-source').value === 'recent') void load(false, true);
+  };
   $('history-filter').onchange = renderList;
   $('history-search').oninput = renderList;
   $('history-refresh').onclick = () => load();
   $('history-more').onclick = () => load(true);
   $('history-source').onchange = () => {
     $('history-filter').value = '';
+    for (const key of ['web', 'api']) {
+      $('history-filter').querySelector(`[value="${key}"]`).hidden = $('history-source').value === 'legacy';
+    }
     void load();
   };
   $('open-history').onclick = () => {
