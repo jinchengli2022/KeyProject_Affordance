@@ -4,7 +4,7 @@
 (() => {
   const dialog = $('history');
   const views = [...dialog.querySelectorAll('[data-history-view]')];
-  const labels = {web: '网页手动', api: 'API', once: '旧版单次', auto: '自动推理', hit: '有结果', empty: '空掩膜', error: '失败'};
+  const labels = {web: '网页手动', api: 'API', once: '旧版单次', auto: '旧版自动', hit: '有结果', empty: '空掩膜', error: '失败'};
   let entries = [], selected = null, page = 0, limit = 0, skipped = 0;
   let listRequest, detailRequest;
 

@@ -3,21 +3,8 @@ const $ = id => document.getElementById(id);
 const promptFields = [...document.querySelectorAll('[data-prompt]')].map(el => el.id);
 let status = null, defaults = null, initialized = false, dirty = false;
 let shown = null, view = 'overlay_url';
-let displayActive = false, displayStarted = 0, displayTimes = [], displayCount = 0, displayLastId = null, displayEpoch = 0;
 let applying = false, detailsId = null;
 let recordingPending = false;
-function resetDisplayStats(active) {
-  displayActive = active;
-  displayStarted = performance.now();
-  displayTimes = []; displayCount = 0; displayLastId = shown?.id; displayEpoch++;
-}
-function renderDisplayStats() {
-  const now = performance.now();
-  displayTimes = displayTimes.filter(t => t > now - 10000);
-  const seconds = Math.min(10, (now - displayStarted) / 1000);
-  text('display-fps', displayActive ? `${(seconds > 0 ? displayTimes.length / seconds : 0).toFixed(2)} FPS` : '—');
-  text('display-count', document.hidden ? '页面在后台' : !displayActive ? '自动推理未开启' : `近 10 秒 · 本页 ${displayCount} 帧`);
-}
 function text(id, value) { $(id).textContent = value; }
 function state(id, online) { $(id).className = `dot ${online ? 'online' : 'offline'}`; }
 function notice(value) { text('notice', value); $('notice').hidden = !value; }
@@ -49,14 +36,14 @@ async function post(path, data) {
   if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
   return result;
 }
-async function control(command) {
-  try { render(await post('/api/control', command)); notice(''); }
-  catch (error) { notice(error.message); }
-}
 async function apply(mode) {
   if (applying) return;
   const sent = settingsFromForm();
   applying = true;
+  if (mode === 'once') {
+    $('once').disabled = true;
+    text('task-status', '正在获取输入图像…');
+  }
   markDirty(dirty);
   try {
     const data = await post('/api/control', {settings: sent, mode});
@@ -68,7 +55,7 @@ async function apply(mode) {
     $('direct-object').checked = !!status?.settings.direct_object;
     notice(error.message);
   }
-  finally { applying = false; markDirty(dirty); }
+  finally { applying = false; markDirty(dirty); if (status) render(status); }
 }
 function clearResult() {
   shown = null;
@@ -76,14 +63,15 @@ function clearResult() {
   $('save').disabled = true; $('load-details').disabled = true; $('download-mask').hidden = true;
   $('download-depth').hidden = true;
   $('instance-downloads').hidden = true;
-  text('result-frame', '尚无结果'); text('inference-time', '—'); text('result-age', '—');
+  text('result-frame', '尚无结果'); text('inference-time', '—');
   text('result-description', '等待当前设置的识别结果。');
   text('result-details', '尚无结果');
 }
 window.frameViewer.onResult = result => {
   shown = result;
   $('result-placeholder').hidden = true; $('result-badge').hidden = false;
-  text('result-frame', `输入帧 #${result.sequence}`);
+  text('result-frame', `结果帧 #${result.sequence}`);
+  text('result-badge', `推理耗时 ${result.seconds.toFixed(3)} s`);
   const direct = result.result_mode.endsWith('_direct');
   document.querySelector('.legend').hidden = direct;
   $('download-mask').href = result.mask_url; $('download-mask').hidden = false;
@@ -106,15 +94,7 @@ window.frameViewer.onResult = result => {
   if (result.depth_url) $('download-depth').href = result.depth_url;
   $('save').disabled = false; $('load-details').disabled = false;
 };
-window.frameViewer.onPaint = (result, epoch) => {
-  if (epoch === displayEpoch && displayActive && !document.hidden && !result.error && displayLastId !== result.id) {
-    displayTimes.push(performance.now());
-    displayCount++;
-    displayLastId = result.id;
-    renderDisplayStats();
-  }
-};
-const triggerNames = {web: '网页手动', api: 'API', auto: '自动推理'};
+const triggerNames = {web: '网页手动', api: 'API'};
 function renderInferenceTiming(timing) {
   const latest = timing?.latest;
   const seconds = value => value == null ? '—' : value.toFixed(3) + ' s';
@@ -132,8 +112,9 @@ function render(data) {
   }
   const recording = data.recording;
   text('record-status', recording?.enabled ? `已另存 ${recording.saved} 次手动或 API 查询 · ${recording.directory}` :
-    '网页手动和 API 查询会进入历史，自动推理仅实时显示。');
-  if (status && data.revision < status.revision) return;
+    '网页手动和 API 查询均可在历史中查看。');
+  if (status && (data.revision < status.revision || (data.revision === status.revision &&
+      ((status.input && !data.input) || (status.result && !data.result))))) return;
   if (data.history_key && status?.history_key !== data.history_key) window.refreshRecentQueries?.();
   const oldRevision = status?.revision;
   const direct = !!data.settings.direct_object;
@@ -154,11 +135,7 @@ function render(data) {
     document.querySelector('[data-view="overlay_url"]').textContent = direct ? '物体实例叠加' : '功能叠加';
     document.querySelector('.legend').hidden = direct;
   }
-  const active = data.running && !document.hidden;
-  if (active !== displayActive || oldRevision !== data.revision ||
-      data.auto_inference?.completed < status?.auto_inference?.completed) resetDisplayStats(active);
   status = data;
-  renderDisplayStats();
   if (defaults && (!initialized || (!dirty && oldRevision !== data.revision))) fill(data.settings);
   const camera = data.camera, model = data.model, result = data.result;
   const robot = camera.source === 'realman-head-rgbd';
@@ -175,37 +152,26 @@ function render(data) {
   text('camera-status', camera.on_demand ? cameraState[camera.state] :
     camera.connected ? (camera.source === 'image' ? '本地 RGB 检查模式' : '相机已连接') : '等待相机 / 连接中断');
   text('model-status', model.state === 'error' ? '模型加载失败' : model.message);
-  text('fps', `${camera.fps.toFixed(1)} FPS`); text('bandwidth', `${camera.mbps.toFixed(2)} Mbps`);
   renderInferenceTiming(data.inference_timing);
-  const auto = data.auto_inference;
-  text('inference-fps', data.running && auto ? `${auto.fps.toFixed(2)} FPS` : '—');
-  text('inference-count', !auto ? '重启服务以启用统计' : !data.running ? '自动推理未开启' :
-    !auto.elapsed_seconds ? '等待开始推理' : `近 ${auto.window_seconds} 秒 · 本轮 ${auto.completed} 帧`);
   if (camera.device) {
     text('device-name', camera.device.name);
     text('serial', robot ? camera.device.color_info.frame_id : camera.device.serial);
     text('resolution', `${camera.device.width} × ${camera.device.height}`);
   }
   text('task-title', direct ? `${data.settings.object} · ${foreground} 直出` : `${data.settings.object} / ${data.settings.action}`);
-  text('run', data.running ? '暂停自动推理' : '开始自动推理');
-  $('run').disabled = model.state === 'error';
   $('once').disabled = model.state !== 'ready' || (!camera.connected && !camera.on_demand) ||
     applying || data.busy?.trigger === 'web' || data.pending_once;
-  let task = data.running ? '自动推理 · 每次读取最新帧' : '自动推理已暂停 · 可切换实时预览';
-  if (model.state === 'loading') task = model.message;
-  else if (model.state === 'error') task = '请检查页面错误及运行日志';
-  else if (data.pending_once) task = '网页手动查询 · 等待取帧或推理';
-  else if (data.busy) {
-    const source = triggerNames[data.busy.trigger];
-    task = `${source} · 帧 #${data.busy.sequence} · ${data.busy.elapsed_seconds.toFixed(1)} s`;
-  }
-  else if (camera.on_demand && camera.state === 'standby') task = '相机按需取帧 · 点击单次推理或打开实时预览';
-  else if (camera.on_demand && !camera.connected) task = cameraState[camera.state];
-  else if (!camera.connected) task = '等待相机恢复后再读取新帧';
-  else if (camera.source === 'image' && result) task = '本地图片检查完成；可修改设置或点击单次推理';
+  const processing = data.busy?.trigger === 'web' && !result;
+  let task = result ? `第 ${result.sequence} 帧 · 推理耗时 ${result.seconds.toFixed(3)} s` : '点击单次推理获取新图像';
+  if (model.state !== 'ready') task = model.message;
+  else if (processing) task = `第 ${data.busy.sequence} 帧 · 正在推理 · 已用 ${data.busy.elapsed_seconds.toFixed(1)} s`;
+  else if (data.pending_once || applying) task = data.input ? '输入已就绪，等待推理' : '正在获取输入图像…';
+  else if (data.busy) task = `API 正在处理第 ${data.busy.sequence} 帧`;
+  if (!result) text('result-placeholder', processing ? '正在推理…' :
+    data.input && data.pending_once ? '等待推理…' : '等待识别结果');
   text('task-status', task);
   if (!result && shown) clearResult();
-  window.frameViewer.update(data, view, displayEpoch);
+  window.frameViewer.update(data, view);
   const errors = [model.error, camera.error, result?.error, recording?.error, data.history_error].filter(Boolean);
   text('error', errors.join('\n')); $('error').hidden = !errors.length;
 }
@@ -235,7 +201,6 @@ $('reset-prompts').onclick = () => {
   for (const key of promptFields) $(key).value = defaults.prompts[key];
   markDirty(); notice('已恢复默认模板，点击“应用设置”后生效。');
 };
-$('run').onclick = () => control({mode: status?.running ? 'pause' : 'run'});
 $('once').onclick = () => apply('once');
 $('record').onchange = async () => {
   const enabled = $('record').checked;
@@ -244,7 +209,7 @@ $('record').onchange = async () => {
   try {
     const data = await post('/api/control', {recording: enabled});
     render(data);
-    notice(enabled ? '将另存网页手动与 API 查询，自动推理不归档。' : '已停止另存文件，查询历史仍保留。');
+    notice(enabled ? '将另存网页手动和 API 查询。' : '已停止另存文件，查询历史仍保留。');
   } catch (error) { notice(error.message); $('record').checked = !!status?.recording?.enabled; }
   finally { recordingPending = false; $('record').disabled = false; }
 };
@@ -255,7 +220,7 @@ function selectView(next) {
 document.querySelectorAll('[data-view]').forEach(button => {
   button.onclick = () => {
     selectView(button.dataset.view);
-    if (status) window.frameViewer.update(status, view, displayEpoch);
+    if (status) window.frameViewer.update(status, view);
   };
 });
 $('save').onclick = async () => {
@@ -273,7 +238,7 @@ $('load-details').onclick = async () => {
     const response = await fetch(item.details_url, {cache: 'no-store'});
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-    if (shown?.revision !== item.revision) return;
+    if (shown?.id !== item.id || shown.revision !== item.revision) return;
     detailsId = item.id;
     text('result-details', JSON.stringify({
       result_id: detailsId, result_mode: data.result.result_mode, object: data.settings.object, action: data.result.action,
@@ -285,10 +250,6 @@ $('load-details').onclick = async () => {
     }, null, 2));
   } catch (error) { notice(error.message); }
 };
-document.addEventListener('visibilitychange', () => {
-  resetDisplayStats(!!status?.running && !document.hidden);
-  renderDisplayStats();
-});
 let logLines = [], logTimer;
 function filterLogs() {
   const term = $('log-search').value.trim().toLowerCase();
@@ -360,15 +321,11 @@ async function poll() {
   } catch (error) {
     text('model-status', '网页服务连接中断'); state('model-dot', false); state('camera-dot', false);
     renderInferenceTiming(null);
-    text('inference-fps', '—'); text('inference-count', '服务连接中断');
-    resetDisplayStats(false); renderDisplayStats(); text('display-count', '服务连接中断');
-    text('error', error.message); $('error').hidden = false;
-    $('run').disabled = true; $('once').disabled = true;
+    $('once').disabled = true;
     $('record').disabled = true;
   }
-  // A 500 ms status interval capped result delivery below 2 FPS.
-  // Poll serially at up to 10 Hz while running; slow down when idle/offline.
-  const interval = connected && !document.hidden && (status?.running || status?.busy || status?.pending_once) ? 100 : 500;
+  const active = applying || status?.busy || status?.pending_once;
+  const interval = connected && !document.hidden && active ? 100 : 500;
   setTimeout(poll, Math.max(0, interval - (performance.now() - started)));
 }
 poll();

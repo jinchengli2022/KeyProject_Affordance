@@ -25,9 +25,7 @@ def inference_parser(description):
     mode.add_argument("--direct-object", action="store_true", help="仅用前景模型按 --object 输出所有目标实例")
     mode.add_argument("--instance-prompt", help="兼容旧命令，相当于 --direct-object --object 名称")
     parser.add_argument("--action", default=None)
-    parser.add_argument("--infer-interval", type=float, default=0)
-    parser.add_argument("--paused", action="store_true")
-    parser.add_argument("--record", action="store_true", help="另存网页手动与 API 查询的完整输入和结果，自动推理不归档")
+    parser.add_argument("--record", action="store_true", help="另存网页手动与 API 查询的完整输入和结果")
     parser.add_argument("--dry-run", action="store_true", help="检查本地路径和配置，不加载 GPU、接入相机或写入结果")
     return parser
 
@@ -64,8 +62,8 @@ def create_runtime(parser, args):
             raise ValueError("record-dir 必须是目录")
         if not 1 <= args.web_port <= 65535:
             raise ValueError("网页端口必须为 1–65535")
-        if args.fps <= 0 or not 0 <= args.infer_interval <= 3600:
-            raise ValueError("FPS 必须为正数，推理间隔须为 0–3600 秒")
+        if args.fps <= 0:
+            raise ValueError("FPS 必须为正数")
         os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0")
         if not os.environ["CUDA_VISIBLE_DEVICES"].strip() or "," in os.environ["CUDA_VISIBLE_DEVICES"]:
             raise ValueError("本入口使用单卡，请只设置一个 CUDA_VISIBLE_DEVICES 编号")
