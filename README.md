@@ -15,23 +15,16 @@ bash scripts/infer_realman_on_robot_optimized.sh status
 ```python
 from API import get_affordance
 
-result = get_affordance(object="牛奶瓶")
-print(result["sequence"], result["mask"].sum(), result["xyz"].shape)
+rgb, point_cloud = get_affordance(object="杯子")
+print(rgb.shape, point_cloud.shape)
 ```
 
-| object | 物体提示词 | 输出 |
-| --- | --- | --- |
-| 冰箱、冰箱门、fridge、refrigerator | `refrigerator door` | 门面实例直出，`action=None` |
-| 杯子、cup | `cup` | `grasp` 抓握区域 |
-| 牛奶瓶、bottle、milk bottle | `bottle` | `grasp` 抓握区域 |
+传入物体名字符串即可。冰箱走门面实例直出，杯子和牛奶瓶分别使用 `cup / grasp` 与 `bottle / grasp`。同一对 RGB-D 返回两个 NumPy 数组。
 
-机器人本机的模型与 ROS 2 进程常驻。相机显示“按需待命”时，可直接点击“单次推理”或调用 API。查看状态、历史或同帧结果不会取新图。每次点击“单次推理”或调用 API 取一对同步 RGB-D。并发请求可共享满足各自时间条件的同一帧。连续 3 秒没有取帧请求时会解除本项目的图像和内参订阅，下次取帧可能需要等待 ROS 2 重新连接。待命状态不表示相机硬件已经过检查。
+- `rgb` 是网页显示的叠加结果，形状为 `(H, W, 3)`，类型为 `uint8`，颜色顺序为 RGB。
+- `point_cloud` 对应网页的识别区域实测点云。形状为 `(N, 6)`，类型为 `float32`，每行是相机光学坐标 `X, Y, Z`（米）和原色 `R, G, B`（0–255）。无可用点时返回 `(0, 6)`。
 
-服务在接到请求后，取首对 RGB 和深度采集时间均不早于请求的同步帧，先固定帧再排队推理。相机传输和采样间隔会带来等待，10 秒内无符合条件的配对帧会抛出 `TimeoutError`。未检出目标时正常返回空掩膜。网页和 Python 共用相机、模型和查询队列。网页填好物体与操作，直接点击“单次推理”即可按当前表单识别。API 仍只传 `object`，不改变网页设置、当前输入和结果。
-
-在“查询历史 → 最近查询”按“网页手动”或“API”筛选，各保留最近 100 条。API 新结果会加入打开的列表，当前回看的图像保持不变。
-
-返回字典包含 `rgb`（H×W×3 uint8）、`depth`（H×W uint16）、`intrinsics`（3×3）、`depth_scale`（米）、`mask`（布尔数组）、`instance_masks`、`overlay`（PIL 图像）和 `xyz`（掩膜内有效深度投影的相机系 N×3 米制点）。`requested_ns`、`color_stamp_ns`、`depth_stamp_ns` 为机器人端请求和采集时间，`seconds` 仅为推理耗时。默认连接 `127.0.0.1:8804`，自定义 `--web-port` 时给调用端设置同值的 `AFFORDANCE_WEB_PORT`。
+查看状态或历史不会取图。空闲 3 秒后本项目自动解除相机订阅，下次请求可能需要等待 ROS 2 重新连接。原字典调用改用 `get_affordance_details(object)`。支持的物体名称、点云规则、保存示例和迁移方法见 [Python API 说明](API/README.md#机器人实时调用)。
 
 ```bash
 bash scripts/infer_realman_on_robot_optimized.sh stop
