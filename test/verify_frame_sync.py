@@ -43,6 +43,7 @@ def check(folder):
             page.on('request', lambda request: paths.append(request.url))
             page.goto(f'http://127.0.0.1:{http.server_port}')
             expect(page.locator('#once')).to_be_enabled()
+            expect(page.locator('#camera-dot')).to_have_class('dot')
             assert not page.locator('[data-compare], [data-cloud], #run').count()
             assert not app.camera.requests
             for seq in (1, 2):

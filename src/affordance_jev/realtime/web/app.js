@@ -141,7 +141,9 @@ function render(data) {
   const robot = camera.source === 'realman-head-rgbd';
   text('source-title', robot ? 'RealMan 头部相机' : camera.source === 'image' ? '本地 RGB 图像' : 'RGB 相机');
   text('serial-label', robot ? '光学坐标系' : '序列号');
-  state('camera-dot', camera.connected); state('model-dot', model.state === 'ready');
+  if (camera.state === 'standby' || camera.state === 'waiting') $('camera-dot').className = 'dot';
+  else state('camera-dot', camera.connected);
+  state('model-dot', model.state === 'ready');
   const cameraState = {
     standby: '按需待命',
     waiting: camera.request === 'rgb' ? '正在取 RGB' : '正在取 RGB-D',
