@@ -60,7 +60,7 @@ bash scripts/infer_realtime_realman_head_rgbd.sh \
   --direct-object --object "refrigerator door" --record
 ```
 
-在网页“目标物体名称”旁点击“冰箱门直出”，会自动填入 `refrigerator door` 并立即开启 SAM 3 直出。暂停推理时，再点“单次推理”查看结果。
+在网页“目标物体名称”旁点击“冰箱门直出”，会自动填入 `refrigerator door` 并应用 SAM 3 直出设置。再点“单次推理”获取图像并识别。
 
 手动切换“按物体名称直出（SAM 3）”时立即应用表单里的目标名称。单独编辑名称后点击“应用设置”。
 
