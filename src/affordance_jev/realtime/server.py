@@ -20,10 +20,15 @@ from ..paths import PROJECT
 from .history import History
 from .pointcloud import INSTANCE_COLORS, cloud_packet
 from .prompts import validate_settings
-from .snapshot import object_settings, snapshot_packet
+from .snapshot import object_settings, snapshot_result
 
 WEB = Path(__file__).with_name("web")
 STALE_SECONDS = 3
+CAMERAS = {"head": "头部", "left_wrist": "左腕", "right_wrist": "右腕"}
+
+
+class CameraBusy(RuntimeError):
+    pass
 
 
 def encode_image(image, fmt="JPEG"):
@@ -90,6 +95,7 @@ class Runtime:
         self.snapshots = deque()
         self.traffic = deque(maxlen=300)
         self.camera_error = None
+        self.camera_id = "head"
         self.model_state, self.model_message, self.model_error = "loading", "等待加载模型", None
         self.sequence = self.revision = self.completed = 0
         self.timed_count = 0
@@ -168,7 +174,7 @@ class Runtime:
                 since = (self.awaiting_frame[0].requested_ns if self.awaiting_frame
                          else time.time_ns() - STALE_SECONDS * 1_000_000_000)
                 deadline = time.monotonic() + STALE_SECONDS
-            packet = self.camera.take(stream, rgbd, since, deadline)
+            packet = self.camera.take(stream, rgbd, since, deadline, self.camera_id)
             if packet is not None:
                 self.receive(*packet)
             else:
@@ -212,14 +218,16 @@ class Runtime:
             self.model_message = text
         self.log(text)
 
-    def snapshot(self, command):
+    def snapshot(self, command, *, details=False):
         if not isinstance(command, dict) or set(command) != {"object"}:
             raise ValueError("请求只需提供 object")
         settings = object_settings(command["object"], self.defaults["prompts"])
 
         with self.condition:
+            if self.model_state != "ready" or self.stop.is_set():
+                raise RuntimeError("模型尚未就绪")
             query = self.request_frame("api", settings)
-        return snapshot_packet(query.future.result(), query.requested_ns)
+        return snapshot_result(query.future.result(), query.requested_ns, details=details)
 
     def enqueue(self, frame, query):
         # Only web queries replace the input panel. A later API frame can
@@ -246,7 +254,7 @@ class Runtime:
             self.awaiting_frame.remove(query)
             if self.stop.is_set() or self.model_state == "error":
                 raise RuntimeError(self.model_error or "服务正在停止")
-            raise TimeoutError("10 秒内未收到采集时间符合要求的头部 RGB-D 配对帧")
+            raise TimeoutError(f"10 秒内未收到采集时间符合要求的{CAMERAS[self.camera_id]} RGB-D 配对帧")
         return query
 
     def inference_loop(self):
@@ -413,8 +421,10 @@ class Runtime:
         return item
 
     def control(self, command):
-        if not isinstance(command, dict) or set(command) - {"settings", "mode", "recording"}:
-            raise ValueError("控制参数只能为 settings / mode / recording")
+        if not isinstance(command, dict) or set(command) - {"settings", "mode", "recording", "camera"}:
+            raise ValueError("控制参数只能为 settings / mode / recording / camera")
+        if "camera" in command and (not self.on_demand or command["camera"] not in CAMERAS):
+            raise ValueError("请选择机器人头部、左腕或右腕相机")
         if "recording" in command and type(command["recording"]) is not bool:
             raise ValueError("recording 必须为 true 或 false")
         updated = validate_settings(command["settings"]) if "settings" in command else None
@@ -423,13 +433,21 @@ class Runtime:
             raise ValueError("仅支持单次推理 mode=once")
         events = []
         with self.condition:
+            switched = "camera" in command and command["camera"] != self.camera_id
+            if switched:
+                if self.camera_in_use():
+                    raise CameraBusy("正在取帧或推理，完成后可切换相机")
+                self.camera_id = command["camera"]
+                self.frame = self.camera_error = self.capture_timeout = None
+                self.traffic.clear()
+                events.append(f"切换相机 · {CAMERAS[self.camera_id]}")
             if "recording" in command:
                 self.recording = command["recording"]
                 events.append("开启查询归档" if self.recording else "关闭查询归档")
                 if self.recording:
                     self.record_error = None
             changed = updated is not None and updated != self.settings
-            if changed or mode == "once":
+            if changed or switched or mode == "once":
                 self.revision += 1
                 self.latest_id = self.web_frame = None
             if changed:
@@ -442,6 +460,9 @@ class Runtime:
             self.condition.notify_all()
         if events:
             self.log(" · ".join(events))
+
+    def camera_in_use(self):
+        return bool(self.busy or self.awaiting_frame or self.snapshots or self.capture_kind or self.live_waiters)
 
     def status(self):
         with self.condition:
@@ -465,6 +486,9 @@ class Runtime:
             return {
                 "session": self.session,
                 "camera": {"connected": bool(connected), "error": self.camera_error,
+                           "id": self.camera_id if self.on_demand else None,
+                           "choices": CAMERAS if self.on_demand else {},
+                           "in_use": self.camera_in_use(),
                            "on_demand": self.on_demand, "state": state,
                            "request": self.capture_kind, "timeout": self.capture_timeout,
                            "has_depth": bool(self.frame and self.frame.depth_png is not None),
@@ -593,7 +617,7 @@ class Runtime:
             self.history.close()
 
 
-def make_server(runtime):
+def make_server(runtime, *, api=False):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -642,6 +666,14 @@ def make_server(runtime):
             self.request_start = time.monotonic()
             path = urlsplit(self.path).path
             try:
+                if api:
+                    if path != "/api/v1/health":
+                        return self.send({"error": "Not found"}, status=404)
+                    state = runtime.status()
+                    camera, model = state["camera"], state["model"]["state"]
+                    return self.send({"ready": model == "ready" and camera["state"] not in ("error", "timeout"),
+                                      "model": model, "camera": camera["id"], "camera_state": camera["state"],
+                                      "busy": camera["in_use"]})
                 if path in ("/", "/app.js", "/frames.js", "/history.js", "/pointcloud.js",
                             "/style.css", "/fonts/live-ui.woff"):
                     filename, mime = {
@@ -736,24 +768,32 @@ def make_server(runtime):
 
         def do_POST(self):
             try:
+                path = urlsplit(self.path).path
+                if api and path != "/api/v1/affordance":
+                    self.close_connection = True
+                    return self.send({"error": "Not found"}, status=404)
                 origin = self.headers.get("Origin")
                 if origin and urlsplit(origin).netloc != self.headers.get("Host"):
+                    self.close_connection = True
                     self.send({"error": "Origin mismatch"}, status=403)
                     return
                 if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
+                    self.close_connection = True
                     self.send({"error": "Expected application/json"}, status=415)
                     return
                 length = int(self.headers.get("Content-Length", "0"))
                 if not 0 < length <= 192 * 1024:
+                    self.close_connection = True
                     raise ValueError("请求长度无效")
                 self.connection.settimeout(10)
                 command = json.loads(self.rfile.read(length))
-                path = urlsplit(self.path).path
-                if path == "/api/control":
+                if api:
+                    details = self.headers.get("Accept") == "application/zip"
+                    result = runtime.snapshot(command, details=details)
+                    self.send(result, "application/zip" if details else "application/json; charset=utf-8")
+                elif path == "/api/control":
                     runtime.control(command)
                     self.send(runtime.status())
-                elif path == "/api/affordance" and getattr(runtime.args, "realman_local", False):
-                    self.send(runtime.snapshot(command), "application/zip")
                 elif path == "/api/save":
                     if not isinstance(command, dict) or not isinstance(command.get("id"), str):
                         raise ValueError("需要结果 id")
@@ -762,6 +802,8 @@ def make_server(runtime):
                     self.send({"error": "Not found"}, status=404)
             except (ValueError, TypeError) as exc:
                 self.send({"error": str(exc)}, status=400)
+            except CameraBusy as exc:
+                self.send({"error": str(exc)}, status=409)
             except TimeoutError as exc:
                 self.send({"error": str(exc)}, status=504)
             except RuntimeError as exc:
@@ -797,6 +839,7 @@ def make_server(runtime):
                 self.wfile.flush()
             self.close_connection = True
 
-    server = ThreadingHTTPServer((runtime.args.web_host, runtime.args.web_port), Handler)
+    address = ("127.0.0.1", runtime.args.api_port) if api else (runtime.args.web_host, runtime.args.web_port)
+    server = ThreadingHTTPServer(address, Handler)
     server.daemon_threads = True
     return server

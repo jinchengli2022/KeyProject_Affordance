@@ -54,6 +54,7 @@ def check(folder):
             expect(page.locator('#camera-dot')).to_have_class('dot')
             assert not page.locator('[data-compare], [data-cloud], #run').count()
             assert not app.camera.requests
+            expect(page.locator('[data-camera=head]')).to_have_attribute('aria-pressed', 'true')
             elapsed = page.locator('#task-elapsed')
             task = page.locator('#task-status')
 
@@ -62,7 +63,13 @@ def check(folder):
                     parseFloat(document.getElementById('task-elapsed').innerText.split(' ').at(-2)) >= seconds
                 """, arg=seconds)
 
-            for seq in (1, 2):
+            for seq, camera in enumerate(('left_wrist', 'right_wrist'), 1):
+                choice = page.locator(f'[data-camera={camera}]')
+                choice.click()
+                expect(choice).to_have_attribute('aria-pressed', 'true')
+                expect(page.locator('#live')).to_be_hidden()
+                expect(page.locator('#result')).to_be_hidden()
+                assert len(app.camera.requests) == seq - 1
                 go.clear()
                 app.camera.gate.clear()
                 start = page.locator('#once').evaluate("""button => {
@@ -77,6 +84,8 @@ def check(folder):
                 expect(page.locator('#result')).to_be_hidden()
                 expect(page.locator('#result-placeholder')).to_contain_text('正在推理')
                 expect(task).to_contain_text('正在推理 · 已用')
+                expect(page.locator('[data-camera=head]')).to_be_disabled()
+                assert app.camera.requests[-1][2] == camera
                 current = float(elapsed.inner_text().split()[-2])
                 assert current >= 0.3
                 wait_elapsed(current + 0.3)
@@ -96,6 +105,7 @@ def check(folder):
             page.click('[data-view=mask_url]')
             expect(page.locator('#result')).to_have_attribute('data-sequence', '2')
             page.reload()
+            expect(page.locator('[data-camera=right_wrist]')).to_have_attribute('aria-pressed', 'true')
             expect(page.locator('#inference-samples')).to_have_text('本次服务 · 2 次')
             expect(page.locator('#average-inference-time')).to_have_text('0.090 s')
             expect(page.locator('#latest-inference-time')).to_have_text('0.090 s')
@@ -107,6 +117,9 @@ def check(folder):
             assert not errors, errors
             assert not any('/api/live' in path for path in paths)
             assert len(app.camera.requests) == 2
+            page.locator('[data-camera=head]').click()
+            expect(page.locator('#source-title')).to_have_text('RealMan 头部相机')
+            assert [e['camera'] for e in app.history.entries('recent', 0)['items']] == ['right_wrist', 'left_wrist']
             print('取帧和推理连续计时、完成停表、再次清零、输入先显示、点云延迟、同帧结果、刷新、手机布局通过')
         finally:
             app.camera.gate.set()

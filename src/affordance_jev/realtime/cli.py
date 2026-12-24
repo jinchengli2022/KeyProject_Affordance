@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import signal
+import threading
 from pathlib import Path
 
 from ..paths import PROJECT, realtime_paths
@@ -62,6 +63,8 @@ def create_runtime(parser, args):
             raise ValueError("record-dir 必须是目录")
         if not 1 <= args.web_port <= 65535:
             raise ValueError("网页端口必须为 1–65535")
+        if args.realman_local and (not 1 <= args.api_port <= 65535 or args.api_port == args.web_port):
+            raise ValueError("API 端口必须为 1–65535，且不能与网页端口相同")
         if args.fps <= 0:
             raise ValueError("FPS 必须为正数")
         os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0")
@@ -117,6 +120,7 @@ def serve(args, runtime, camera_class):
             "functional_method": runtime.function_method,
             "recording": {"enabled": runtime.recording, "directory": str(runtime.record_dir)},
             "url": f"http://127.0.0.1:{args.web_port}", "source": runtime.source,
+            "api_port": args.api_port if args.realman_local else None,
         }, ensure_ascii=False, indent=2))
         return
     try:
@@ -124,11 +128,22 @@ def serve(args, runtime, camera_class):
     except OSError as exc:
         raise SystemExit(f"无法监听 {args.web_host}:{args.web_port}：{exc}。可传 --web-port 修改端口。")
 
+    api = None
+    if args.realman_local:
+        try:
+            api = make_server(runtime, api=True)
+        except OSError as exc:
+            server.server_close()
+            raise SystemExit(f"无法监听 127.0.0.1:{args.api_port}：{exc}。可传 --api-port 修改端口。")
+
     def interrupt(*_):
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, interrupt)
     try:
+        if api:
+            threading.Thread(target=api.serve_forever, args=(0.25,), daemon=True).start()
+            print(f"HTTP 推理：http://127.0.0.1:{args.api_port}/api/v1/affordance", flush=True)
         if not args.source_image:
             runtime.camera = camera_class(args)
             runtime.camera.connect()
@@ -143,5 +158,8 @@ def serve(args, runtime, camera_class):
     except KeyboardInterrupt:
         print("\n正在关闭相机订阅并释放 GPU…", flush=True)
     finally:
+        if api:
+            api.shutdown()
+            api.server_close()
         runtime.close()
         server.server_close()

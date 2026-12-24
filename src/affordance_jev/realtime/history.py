@@ -20,6 +20,7 @@ def summary(key, details):
     return {
         "key": key, "time": result.get("completed_at") or result.get("recorded_at") or result["received_at"],
         "object": result["object"], "action": result.get("action"), "sequence": result["sequence"],
+        "camera": details.get("camera", {}).get("camera", {}).get("id"),
         "seconds": result["seconds"], "mask_pixels": result["mask_pixels"], "error": result.get("error"),
         "mode": result.get("result_mode", "functional"), "trigger": result.get("trigger"),
         "profile": details.get("profile"), "model": details["pipeline_config"]["foreground_selector"]["method"],

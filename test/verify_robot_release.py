@@ -37,7 +37,8 @@ def check_live(script, port):
             return response.read()
 
     assert subprocess.run(["bash", script, "status"]).returncode == 3
-    subprocess.run(["bash", script, "start", "--web-port", str(port), "--object", "bottle",
+    subprocess.run(["bash", script, "start", "--web-port", str(port), "--api-port", str(port + 1),
+                    "--object", "bottle",
                     "--action", "grasp"], check=True)
     try:
         # Polling status must not activate the ROS image subscriptions.
@@ -104,7 +105,7 @@ def check_live(script, port):
                 print("历史图像、掩膜、深度逐字节一致，日志可读", entry["key"], flush=True)
                 subprocess.run(["bash", script, "status"], check=True)
                 from API import get_affordance, get_affordance_details
-                os.environ["AFFORDANCE_WEB_PORT"] = str(port)
+                os.environ["AFFORDANCE_API_PORT"] = str(port + 1)
                 for name, target in (("冰箱", "refrigerator door"), ("杯子", "cup"), ("牛奶瓶", "bottle")):
                     r = get_affordance_details(object=name)
                     assert min(r["color_stamp_ns"], r["depth_stamp_ns"]) >= r["requested_ns"]

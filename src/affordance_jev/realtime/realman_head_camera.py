@@ -1,4 +1,4 @@
-"""Read the robot's running ROS 2 head camera on demand or as a continuous stream."""
+"""Read one RealMan ROS 2 camera on demand, or stream the head camera over SSH."""
 import argparse
 import json
 import os
@@ -15,9 +15,11 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image
 
 
-HEAD = os.environ.get('AFFORDANCE_HEAD_CAMERA', '/head_wide_cam')
-COLOR = f'{HEAD}/color/image_raw/compressed'
-DEPTH = f'{HEAD}/depth/image_raw'
+CAMERAS = {
+    'head': (os.environ.get('AFFORDANCE_HEAD_CAMERA', '/head_wide_cam'), '头部'),
+    'left_wrist': ('/left_arm_wide_cam', '左腕'),
+    'right_wrist': ('/right_arm_wide_cam', '右腕'),
+}
 
 
 def stamp_ns(header):
@@ -34,7 +36,7 @@ def calibration(msg):
 
 def depth_png(msg):
     if msg.encoding != '16UC1':
-        raise ValueError(f'头部深度图编码为 {msg.encoding}，需要 16UC1')
+        raise ValueError(f'深度图编码为 {msg.encoding}，需要 16UC1')
     pixels = np.ndarray((msg.height, msg.width), buffer=msg.data,
                         dtype='>u2' if msg.is_bigendian else '<u2', strides=(msg.step, 2))
     ok, png = cv2.imencode('.png', pixels.astype(np.uint16, copy=False),
@@ -44,11 +46,16 @@ def depth_png(msg):
     return memoryview(png).cast('B')
 
 
-class HeadCamera:
+class Camera:
     """One ROS node, with subscriptions only for the active consumers."""
 
-    def __init__(self, node):
+    def __init__(self, node, camera_id):
         self.node = node
+        self.id = camera_id
+        self.prefix, self.name = CAMERAS[camera_id]
+        self.color_topic = self.prefix + '/color/image_raw/compressed'
+        self.depth_topic = self.prefix + '/depth/image_raw'
+        self.wrist_map = None
         self.subscriptions = {}
         self.info = {}
         self.sequence = 0
@@ -60,10 +67,10 @@ class HeadCamera:
             return
         color = channel == 'color'
         image = self.node.create_subscription(
-            CompressedImage if color else Image, COLOR if color else DEPTH,
+            CompressedImage if color else Image, self.color_topic if color else self.depth_topic,
             self.on_color if color else self.on_depth, qos_profile_sensor_data)
         info = self.node.create_subscription(
-            CameraInfo, f'{HEAD}/{channel}/camera_info',
+            CameraInfo, f'{self.prefix}/{channel}/camera_info',
             lambda msg: self.info.update({channel: msg}), qos_profile_sensor_data)
         self.subscriptions[channel] = (image, info)
 
@@ -72,6 +79,7 @@ class HeadCamera:
         for subscription in self.subscriptions.pop(channel, ()):
             self.node.destroy_subscription(subscription)
         self.info.pop(channel, None)
+        self.wrist_map = None
 
     def on_color(self, msg):
         if 'color' not in self.info or stamp_ns(msg.header) < self.since:
@@ -116,14 +124,29 @@ class HeadCamera:
                 self.result = None
                 return color, depth
 
+    def rectify_wrist(self, jpeg, color, depth):
+        # RealMan D405G uses the left imager for both streams (identity
+        # depth-to-color transform). Rectify RGB onto the pinhole depth grid
+        # so measured depth values and pixel support remain untouched.
+        if self.wrist_map is None:
+            self.wrist_map = cv2.initUndistortRectifyMap(
+                np.array(color['k']).reshape(3, 3), np.array(color['d']), None,
+                np.array(depth['k']).reshape(3, 3), (depth['width'], depth['height']), cv2.CV_16SC2)
+        bgr = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+        rectified = cv2.remap(bgr, *self.wrist_map, cv2.INTER_LINEAR)
+        ok, image = cv2.imencode('.jpg', rectified, [cv2.IMWRITE_JPEG_QUALITY, 95])
+        if not ok:
+            raise RuntimeError('腕部 RGB 对齐图编码失败')
+        return memoryview(image).cast('B')
+
     def write(self, color, depth):
         if 'jpeg' not in color.format.lower():
-            raise ValueError(f'头部彩色图格式为 {color.format}，需要 JPEG')
+            raise ValueError(f'彩色图格式为 {color.format}，需要 JPEG')
         jpeg = memoryview(color.data)
         info = calibration(self.info['color'])
         color_ns = stamp_ns(color.header)
-        camera = dict(name='RealMan 头部 RGB-D', width=info['width'], height=info['height'],
-                      color_topic=COLOR, depth_topic=DEPTH, color_info=info)
+        camera = dict(id=self.id, name=f'RealMan {self.name} RGB-D', width=info['width'], height=info['height'],
+                      color_topic=self.color_topic, depth_topic=self.depth_topic, color_info=info)
         self.sequence += 1
         meta = dict(camera=camera, frame_number=self.sequence, color_stamp_ns=color_ns,
                     color_frame_id=color.header.frame_id, jpeg_bytes=len(jpeg))
@@ -132,6 +155,12 @@ class HeadCamera:
             png = depth_png(depth)
             depth_ns = stamp_ns(depth.header)
             camera['depth_info'] = calibration(self.info['depth'])
+            if self.id != 'head' and depth.header.frame_id != color.header.frame_id:
+                target = camera['depth_info']
+                jpeg = self.rectify_wrist(jpeg, info, target)
+                camera.update(raw_color_info=info, color_info=target, width=target['width'],
+                              height=target['height'], alignment='color_to_depth')
+                meta.update(color_frame_id=depth.header.frame_id, jpeg_bytes=len(jpeg))
             meta.update(depth_stamp_ns=depth_ns, depth_frame_id=depth.header.frame_id,
                         sync_delta_ms=(depth_ns - color_ns) / 1e6, depth_encoding=depth.encoding,
                         depth_unit_m=0.001, depth_png_bytes=len(png))
@@ -150,9 +179,9 @@ def main():
     args = parser.parse_args()
     cv2.setNumThreads(1)
     rclpy.init(args=[])
-    node = rclpy.create_node(f'affordance_head_rgbd_{os.getpid()}',
+    node = rclpy.create_node(f'affordance_rgbd_{os.getpid()}',
                              enable_rosout=False, start_parameter_services=False)
-    camera = HeadCamera(node)
+    camera = Camera(node, 'head')
     idle = 3
     next_send = 0.0
     try:
@@ -164,7 +193,11 @@ def main():
                 line = sys.stdin.buffer.readline()
                 if not line:
                     break
-                kind, since, deadline = line.split()
+                kind, since, deadline, selected = line.split()
+                if selected.decode() != camera.id:
+                    camera.release('depth')
+                    camera.release('color')
+                    camera = Camera(node, selected.decode())
                 rgbd, since, deadline = kind == b'D', int(since), float(deadline)
             else:
                 rgbd, since, deadline = True, 0, float('inf')

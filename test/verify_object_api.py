@@ -58,10 +58,11 @@ def verify(folder):
     app = runtime(folder)
     app.args.realman_local = True
     app.capture_loop = lambda: stream(app)
-    server = make_server(app)
+    app.args.api_port = 0
+    server = make_server(app, api=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     original = app.settings.copy()
-    os.environ["AFFORDANCE_WEB_PORT"] = str(server.server_port)
+    os.environ["AFFORDANCE_API_PORT"] = str(server.server_port)
     with patch("affordance_jev.realtime.backend.Backend", Backend):
         app.start()
         try:

@@ -4,7 +4,7 @@ const promptFields = [...document.querySelectorAll('[data-prompt]')].map(el => e
 let status = null, defaults = null, initialized = false, dirty = false;
 let shown = null, view = 'overlay_url';
 let applying = false, detailsId = null;
-let recordingPending = false;
+let recordingPending = false, switchingCamera = false;
 function text(id, value) { $(id).textContent = value; }
 function state(id, online) { $(id).className = `dot ${online ? 'online' : 'offline'}`; }
 function notice(value) { text('notice', value); $('notice').hidden = !value; }
@@ -149,6 +149,39 @@ function renderInferenceTiming(timing) {
   text('latest-inference-source', latest ? `${triggerNames[latest.trigger]} · #${latest.sequence}` :
     timing ? '等待首次推理' : '服务连接中断');
 }
+async function switchCamera(camera) {
+  if (camera === status.camera.id || switchingCamera) return;
+  switchingCamera = true;
+  render(status);
+  try {
+    render(await post('/api/control', {camera}));
+    notice('');
+  } catch (error) {
+    notice(error.message);
+  } finally {
+    switchingCamera = false;
+    render(status);
+  }
+}
+function renderCamera(camera) {
+  const group = $('camera-switch');
+  group.hidden = $('camera-note').hidden = !camera.id;
+  if (!camera.id) return;
+  if (!group.childElementCount) {
+    for (const [id, label] of Object.entries(camera.choices)) {
+      const button = document.createElement('button');
+      button.textContent = label;
+      button.dataset.camera = id;
+      button.onclick = () => switchCamera(id);
+      group.appendChild(button);
+    }
+  }
+  for (const button of group.children) {
+    button.setAttribute('aria-pressed', button.dataset.camera === camera.id);
+    button.disabled = switchingCamera || applying || camera.in_use;
+  }
+  text('camera-note', switchingCamera ? '正在切换相机…' : '网页与 API 共用所选相机');
+}
 function render(data) {
   if (status && data.session !== status.session) {
     resetClock();
@@ -187,7 +220,8 @@ function render(data) {
   if (defaults && (!initialized || (!dirty && oldRevision !== data.revision))) fill(data.settings);
   const camera = data.camera, model = data.model, result = data.result;
   const robot = camera.source === 'realman-head-rgbd';
-  text('source-title', robot ? 'RealMan 头部相机' : camera.source === 'image' ? '本地 RGB 图像' : 'RGB 相机');
+  renderCamera(camera);
+  text('source-title', robot ? `RealMan ${camera.choices?.[camera.id] || '头部'}相机` : camera.source === 'image' ? '本地 RGB 图像' : 'RGB 相机');
   text('serial-label', robot ? '光学坐标系' : '序列号');
   if (camera.state === 'standby' || camera.state === 'waiting') $('camera-dot').className = 'dot';
   else state('camera-dot', camera.connected);
@@ -207,10 +241,12 @@ function render(data) {
     text('device-name', camera.device.name);
     text('serial', robot ? camera.device.color_info.frame_id : camera.device.serial);
     text('resolution', `${camera.device.width} × ${camera.device.height}`);
+  } else {
+    for (const id of ['device-name', 'serial', 'resolution']) text(id, '—');
   }
   text('task-title', direct ? `${data.settings.object} · ${foreground} 直出` : `${data.settings.object} / ${data.settings.action}`);
   $('once').disabled = model.state !== 'ready' || (!camera.connected && !camera.on_demand) ||
-    applying || data.busy?.trigger === 'web' || data.pending_once;
+    applying || switchingCamera || data.busy?.trigger === 'web' || data.pending_once;
   renderTask(data);
   if (!result && shown) clearResult();
   window.frameViewer.update(data, view);
@@ -367,6 +403,7 @@ async function poll() {
     renderInferenceTiming(null);
     $('once').disabled = true;
     $('record').disabled = true;
+    for (const button of $('camera-switch').children) button.disabled = true;
   }
   const active = applying || status?.busy || status?.pending_once;
   const interval = connected && !document.hidden && active ? 100 : 500;

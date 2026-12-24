@@ -139,3 +139,8 @@ dialog button, dialog .button { white-space:nowrap; padding:9px 13px; }
   .inference-times strong { font-size:21px; }
   .inference-times small { font-size:11px; }
 }
+#camera-switch{display:grid;grid-template-columns:repeat(3,1fr);gap:3px;padding:3px;border-radius:8px;background:#eef3f0}
+#camera-switch button{padding:8px 0;background:transparent;color:#455e52}
+#camera-switch [aria-pressed=true]{background:var(--green);color:white}
+#camera-switch button:disabled{opacity:.65}
+#camera-note{font-size:11px;color:var(--muted);margin:7px 0 14px}

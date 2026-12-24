@@ -9,7 +9,8 @@ from tempfile import TemporaryDirectory
 import threading
 import time
 from unittest.mock import patch
-from urllib.request import urlopen
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 import numpy as np
 from PIL import Image
@@ -30,15 +31,15 @@ class Camera:
     def start(self):
         return self
 
-    def take(self, stream, rgbd, since, deadline):
-        self.requests.append((rgbd, since))
+    def take(self, stream, rgbd, since, deadline, camera_id):
+        self.requests.append((rgbd, since, camera_id))
         if not self.gate.wait(max(0, deadline - time.monotonic())):
             return None
         time.sleep(.02)
         now = time.time_ns()
         info = dict(width=48, height=32, frame_id="test", k=[20, 0, 0, 0, 20, 0, 0, 0, 1])
         meta = dict(color_stamp_ns=now, color_frame_id="test", remote_time=time.time(),
-                    camera=dict(width=48, height=32, name="test", color_info=info))
+                    camera=dict(id=camera_id, width=48, height=32, name="test", color_info=info))
         jpeg = encode_image(Image.new("RGB", (48, 32), "steelblue"))
         if not rgbd:
             return meta, jpeg, len(jpeg)
@@ -57,10 +58,25 @@ def verify(folder):
     app.args.realman_local = True
     app.source = "realman-head-rgbd"
     app.camera = Camera()
-    server = make_server(app)
+    app.args.api_port = 0
+    server = make_server(app, api=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    os.environ["AFFORDANCE_WEB_PORT"] = str(server.server_port)
-    url = f"http://127.0.0.1:{server.server_port}"
+    os.environ["AFFORDANCE_API_PORT"] = str(server.server_port)
+    web = make_server(app)
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{web.server_port}"
+    api_url = f"http://127.0.0.1:{server.server_port}"
+
+    def query(root, path, body=None, code=200):
+        request = Request(root + path, data=None if body is None else json.dumps(body).encode(),
+                          headers={"Content-Type": "application/json"})
+        try:
+            response = urlopen(request, timeout=5)
+        except HTTPError as error:
+            response = error
+        with response:
+            assert response.status == code, (path, response.status)
+            return json.load(response)
 
     def read(path):
         with urlopen(url + path, timeout=6) as response:
@@ -77,11 +93,22 @@ def verify(folder):
         app.start()
         try:
             calls = app.camera.requests
+            assert query(api_url, "/api/v1/health")["camera"] == "head"
+            for path in ["/", "/api/status", "/api/logs", "/api/history", "/api/live.jpg"]:
+                query(api_url, path, code=404)
+            query(api_url, "/api/control", {"camera": "left_wrist"}, 404)
+            query(url, "/api/v1/affordance", {"object": "cup"}, 404)
+            query(url, "/api/affordance", {"object": "cup"}, 404)
+            query(api_url, "/api/v1/affordance", {"object": "cup", "camera": "right_wrist"}, 400)
+            query(url, "/api/control", {"camera": "unknown"}, 400)
+            query(url, "/api/control", {"camera": "left_wrist"})
+            assert query(api_url, "/api/v1/health")["camera"] == "left_wrist"
             for _ in range(4):
                 assert camera()["state"] == "standby"
             assert not calls
             rgb, points = get_affordance(object="牛奶瓶")
             assert len(calls) == 1 and calls[0][0] and camera()["sequence"] == 1
+            assert calls[0][2] == "left_wrist"
             assert rgb.shape == (32, 48, 3) and rgb.dtype == np.uint8
             assert points.shape == (1, 6) and points.dtype == np.float32
             np.testing.assert_allclose(points[0, :3], [0, 0, 1.26])
@@ -102,10 +129,12 @@ def verify(folder):
             with ThreadPoolExecutor(3) as pool:
                 api = pool.submit(get_affordance_details, "杯子")
                 wait_for(lambda: app.awaiting_frame)
+                query(url, "/api/control", {"camera": "right_wrist"}, 409)
                 previews = [pool.submit(read, "/api/live.jpg") for _ in range(2)]
                 wait_for(lambda: len(app.live_waiters) == 2)
                 app.camera.gate.set()
-                assert api.result()["sequence"] == 5 and all(p.result() for p in previews)
+                result = api.result()
+                assert result["sequence"] == 5 and result["camera"] == "left_wrist" and all(p.result() for p in previews)
                 assert len(calls) == 5
             for mode in ("run", "pause"):
                 try:
@@ -127,6 +156,8 @@ def verify(folder):
             assert read("/api/live.jpg") and camera()["state"] == "online"
             print("状态轮询零取帧、单次新帧、预览免深度、并发共享、拒绝自动控制及超时恢复通过")
         finally:
+            web.shutdown()
+            web.server_close()
             server.shutdown()
             server.server_close()
             app.close()

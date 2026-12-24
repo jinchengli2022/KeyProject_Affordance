@@ -2,6 +2,7 @@
 import base64
 import gzip
 import io
+import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -12,7 +13,7 @@ from playwright.sync_api import sync_playwright
 from API import get_affordance
 from affordance_jev.realtime.pointcloud import cloud_packet
 from affordance_jev.realtime.server import WEB, encode_image
-from affordance_jev.realtime.snapshot import snapshot_packet
+from affordance_jev.realtime.snapshot import snapshot_result
 
 
 def compare(page, depth, masks, count):
@@ -27,7 +28,7 @@ def compare(page, depth, masks, count):
     frame = SimpleNamespace(sequence=1, metadata=meta, jpeg=encode_image(rgb),
                             depth_png=encode_image(Image.fromarray(depth), "PNG"))
     info = dict(sequence=1, object=target, action="grasp", seconds=0, timing={},
-                result_mode=model, function_color_rgb=[255, 60, 40])
+                result_mode=model, mask_pixels=int(mask.sum()), function_color_rgb=[255, 60, 40])
 
     def png(m):
         return encode_image(Image.fromarray(m.astype(np.uint8) * 255), "PNG")
@@ -38,7 +39,9 @@ def compare(page, depth, masks, count):
     with patch("API.robot.http.client.HTTPConnection") as connect:
         response = connect.return_value.getresponse.return_value
         response.status = 200
-        response.read.return_value = snapshot_packet(item, 1)
+        result = snapshot_result(item, 1)
+        assert result["detected"] == bool(mask.any())
+        response.read.return_value = json.dumps(result).encode()
         overlay, points = get_affordance(target)
         connect.return_value.request.assert_called_once()
     np.testing.assert_array_equal(overlay, np.asarray(Image.open(io.BytesIO(item["overlay"]))))

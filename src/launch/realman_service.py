@@ -23,11 +23,16 @@ def service():
 
 def status(state, env):
     port = env["AFFORDANCE_WEB_PORT"]
-    print(f'{env["AFFORDANCE_ROBOT_PROFILE"]} · {state["ActiveState"]} · PID {state["MainPID"]} · 端口 {port}')
+    api_port = env["AFFORDANCE_API_PORT"]
+    print(f'{env["AFFORDANCE_ROBOT_PROFILE"]} · {state["ActiveState"]} · PID {state["MainPID"]} · 控制 {port} · HTTP API {api_port}')
     conn = http.client.HTTPConnection("127.0.0.1", int(port), timeout=3)
     try:
         conn.request("GET", "/api/status")
         info = json.load(conn.getresponse())
+        conn.close()
+        conn = http.client.HTTPConnection("127.0.0.1", int(api_port), timeout=3)
+        conn.request("GET", "/api/v1/health")
+        health = json.load(conn.getresponse())
     except (OSError, http.client.HTTPException):
         print("HTTP 尚未就绪，请稍后查询。")
         return 1
@@ -43,8 +48,8 @@ def status(state, env):
     elif camera.get("timeout"):
         source = "RGB-D 配对超时" if camera["timeout"] == "rgbd" else "RGB 取帧超时"
     print(f'模型 {model["foreground"]} · {message} | 相机 {camera["error"] or source}')
-    print("按需推理")
-    return 0 if model["state"] == "ready" and (standby or camera["connected"]) else 1
+    print(f'按需推理 · {camera["id"]} · http://127.0.0.1:{api_port}/api/v1/affordance')
+    return 0 if health["ready"] and (standby or camera["connected"]) else 1
 
 
 def main(profile, args):
@@ -82,13 +87,15 @@ def main(profile, args):
     # Check paths and options before detaching so input errors stay in the terminal.
     config = json.loads(subprocess.check_output([*launch, *extra, "--dry-run"]))
     port = config["url"].rsplit(":", 1)[1]
+    api_port = config["api_port"]
     subprocess.run([
         "systemd-run", "--user", "--collect", "--service-type=exec", f"--unit={UNIT}",
         f"--working-directory={PROJECT}", "--property=KillMode=mixed", "--property=TimeoutStopSec=60",
         f"--setenv=AFFORDANCE_ROBOT_PROFILE={profile}", f"--setenv=AFFORDANCE_WEB_PORT={port}",
+        f"--setenv=AFFORDANCE_API_PORT={api_port}",
         *launch, *extra,
     ], check=True)
-    print(f"后台启动 {profile} · 端口 {port}，用 status 确认模型和相机就绪。")
+    print(f"后台启动 {profile} · 控制 {port} · HTTP API {api_port}，用 status 确认模型和相机就绪。")
     return 0
 
 
