@@ -139,7 +139,8 @@ def serve(args, runtime, camera_class):
             runtime.log("GPU 保温已开启，暂停推理时仍会消耗额外电量。")
         runtime.start()
         print(f"网页：http://127.0.0.1:{args.web_port}（监听 {args.web_host}）", flush=True)
-        print("可在网页编辑查询与 Valen prompt。Ctrl+C 释放相机及所有模型进程。", flush=True)
+        shutdown = "用启动脚本的 stop 停止后台服务" if args.realman_local else "按 Ctrl+C 停止推理"
+        print(f"可在网页编辑查询与 Valen prompt。{shutdown}并释放相机及所有模型进程。", flush=True)
         server.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:
         print("\n正在关闭相机订阅并释放 GPU…", flush=True)

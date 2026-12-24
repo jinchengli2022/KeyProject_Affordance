@@ -129,7 +129,7 @@ RGB-D 模式的网页在两张预览图下方提供 WebGL 点云窗口。折叠�
 ssh -NT -L 127.0.0.1:18804:127.0.0.1:8804 realman@100.112.198.97
 ```
 
-两个机器人入口均可用 `start --auto` 开启连续识别，或用 `--direct-object --object "refrigerator door"` 直出门面实例。在 `server` 研发分支中，为兼容已有操作，服务器入口 `infer_realtime_realman_head_rgbd.sh` 在机器人部署目录下运行时仍会转入本机优化版。
+两个机器人入口均可用 `start --auto` 开启连续识别，或用 `start --direct-object --object "refrigerator door"` 直出门面实例。在 `server` 研发分支中，为兼容已有操作，服务器入口 `infer_realtime_realman_head_rgbd.sh` 在机器人部署目录下运行时仍会转入本机优化版。
 
 打开网页后可在日志中确认当前配置。等待模型就绪，在暂停状态点“单次推理”，或开启自动推理。相机采集独立运行，加载模型期间可切换到实时点云。
 

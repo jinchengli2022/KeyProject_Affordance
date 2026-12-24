@@ -74,6 +74,7 @@ class Runtime:
         self.save_lock = threading.Lock()
         self.stop = threading.Event()
         self.frame = None
+        self.awaiting_frame = {}
         self.snapshots = deque()
         self.traffic = deque(maxlen=300)
         self.camera_error = None
@@ -105,6 +106,14 @@ class Runtime:
         with self.condition:
             self.sequence += 1
             self.frame = Frame(self.sequence, metadata, jpeg, now, datetime.now(timezone.utc).isoformat(), depth_png)
+            # Pin the first matching pair in the capture thread. A burst of frames must
+            # not replace it while the HTTP thread is waiting to run.
+            if self.awaiting_frame and depth_png is not None:
+                stamp = min(metadata["color_stamp_ns"], metadata["depth_stamp_ns"])
+                for future, (requested_ns, settings) in list(self.awaiting_frame.items()):
+                    if stamp >= requested_ns:
+                        self.snapshots.append((self.frame, settings, future))
+                        del self.awaiting_frame[future]
             self.traffic.append((now, size))
             while self.traffic and now - self.traffic[0][0] > 5:
                 self.traffic.popleft()
@@ -146,28 +155,21 @@ class Runtime:
         self.log(text)
 
     def snapshot(self, command):
-        requested_ns = time.time_ns()
         if not isinstance(command, dict) or set(command) != {"object"}:
             raise ValueError("请求只需提供 object")
         settings = object_settings(command["object"], self.defaults["prompts"])
 
-        def captured():
-            frame = self.frame
-            return (frame is not None and frame.sequence > previous and frame.depth_png is not None
-                    and min(frame.metadata["color_stamp_ns"], frame.metadata["depth_stamp_ns"]) >= requested_ns)
-
+        future = Future()
+        requested_ns = time.time_ns()
         with self.condition:
-            previous = self.sequence
-            ready = self.condition.wait_for(
-                lambda: self.stop.is_set() or self.model_state == "error" or captured(), timeout=10)
-            if self.stop.is_set() or self.model_state == "error":
-                raise RuntimeError(self.model_error or "服务正在停止")
-            if not ready:
+            self.awaiting_frame[future] = (requested_ns, settings)
+            self.condition.wait_for(lambda: future not in self.awaiting_frame
+                                    or self.stop.is_set() or self.model_state == "error", timeout=10)
+            if self.awaiting_frame.pop(future, None) is not None:
+                if self.stop.is_set() or self.model_state == "error":
+                    raise RuntimeError(self.model_error or "服务正在停止")
                 raise TimeoutError("10 秒内未收到采集时间符合要求的头部 RGB-D 配对帧")
-            # Freeze before waiting for the GPU. Only the inference thread talks to model workers.
-            future = Future()
-            self.snapshots.append((self.frame, settings, future))
-            self.condition.notify_all()
+        # Only the inference thread talks to the model workers.
         return snapshot_packet(future.result(), requested_ns)
 
     def inference_loop(self):

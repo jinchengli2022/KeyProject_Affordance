@@ -33,7 +33,7 @@ print(result["sequence"], result["mask"].sum(), result["xyz"].shape)
 bash scripts/infer_realman_on_robot_optimized.sh stop
 ```
 
-默认按需推理。需要连续识别时在网页开启自动推理或使用 `start --auto`。重复 `start` 沿用已有配置。切换到原版时先停止优化版，再把脚本名换为 `infer_realman_on_robot_original.sh`。运行 `status` 就绪时返回 0，加载中或相机未就绪返回 1，已停止返回 3。可用 `journalctl --user -u realman-affordance.service -n 40` 查看启动日志。
+默认按需推理。需要连续识别时在网页开启自动推理或使用 `start --auto`。重复 `start` 沿用已有配置。切换到原版时先停止优化版，再把脚本名换为 `infer_realman_on_robot_original.sh`。运行 `status` 就绪时返回 0，加载中或相机未就绪返回 1，已停止返回 3。可用 `journalctl --user-unit=realman-affordance.service -n 40` 查看启动日志。
 
 | 版本 | 命令 | 适用场景 |
 | --- | --- | --- |

@@ -41,15 +41,17 @@ class Backend:
 
 def stream(app):
     info = {"width": 48, "height": 32, "k": [20, 0, 0, 0, 20, 0, 0, 0, 1]}
-    while not app.stop.wait(0.02):
-        seq = app.sequence + 1
-        ts = time.time_ns()
-        meta = dict(color_stamp_ns=ts, depth_stamp_ns=ts - (10**9 if seq % 2 else 0),
-                    color_frame_id="color", depth_frame_id="color", depth_unit_m=0.001,
-                    camera=dict(color_info=info, depth_info=info))
-        image = Image.new("RGB", (48, 32), (seq % 256,) * 3)
-        depth = Image.fromarray(np.full((32, 48), 1000 + seq, np.uint16))
-        app.receive(meta, encode_image(image), 0, encode_image(depth, "PNG"))
+    while not app.stop.wait(0.03):
+        # Deliver a stale pair followed by two new ones before the HTTP thread can wake.
+        with app.condition:
+            for offset in (10**9, 0, 0):
+                seq = app.sequence + 1
+                ts = time.time_ns()
+                meta = dict(color_stamp_ns=ts, depth_stamp_ns=ts - offset, color_frame_id="color",
+                            depth_frame_id="color", depth_unit_m=0.001, camera=dict(color_info=info, depth_info=info))
+                image = Image.new("RGB", (48, 32), (seq % 256,) * 3)
+                depth = Image.fromarray(np.full((32, 48), 1000 + seq, np.uint16))
+                app.receive(meta, encode_image(image), 0, encode_image(depth, "PNG"))
 
 
 def verify(folder):
@@ -71,7 +73,7 @@ def verify(folder):
             assert len(app.history.entries("recent", 1)["items"]) == 3
             for r, target in zip(results, ("refrigerator door", "cup", "bottle")):
                 seq = r["sequence"]
-                assert seq % 2 == 0 and min(r["color_stamp_ns"], r["depth_stamp_ns"]) >= r["requested_ns"]
+                assert seq % 3 == 2 and min(r["color_stamp_ns"], r["depth_stamp_ns"]) >= r["requested_ns"]
                 assert r["object"] == target
                 assert r["action"] == (None if target == "refrigerator door" else "grasp")
                 assert r["rgb"][0, 0, 0] == seq % 256 and r["depth"][0, 0] == 1000 + seq
