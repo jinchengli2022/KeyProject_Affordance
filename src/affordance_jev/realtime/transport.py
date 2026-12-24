@@ -154,18 +154,18 @@ exec {launch}"""
 
 class LocalRealManHeadCamera(ProcessCamera):
     def connect(self):
-        print('通过本机 ROS 2 订阅 RealMan 头部相机', flush=True)
+        print('通过本机 ROS 2 按需订阅 RealMan 头部或腕部相机', flush=True)
 
     def process_command(self):
         return realman_command(self.args.fps, pull=True)
 
-    def take(self, stream, rgbd, since_ns, deadline):
+    def take(self, stream, rgbd, since_ns, deadline, camera_id):
         """One request at a time on the local pipe. Both ends share the robot clock."""
         with self.lock:
             if self.closed:
                 raise EOFError('相机连接已关闭')
             kind = 'D' if rgbd else 'C'
-            self.process.stdin.write(f'{kind} {since_ns} {deadline}\n'.encode())
+            self.process.stdin.write(f'{kind} {since_ns} {deadline} {camera_id}\n'.encode())
         if read_exact(stream, 1) == b'\0':
             return None
         return read_rgbd_frame(stream) if rgbd else read_frame(stream)

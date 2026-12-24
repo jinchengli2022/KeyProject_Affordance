@@ -1,4 +1,5 @@
 """One-argument client for the robot's resident camera and inference service."""
+import base64
 import http.client
 import io
 import json
@@ -16,16 +17,12 @@ def get_affordance(object: str) -> tuple[np.ndarray, np.ndarray]:
 
     每行依次为相机光学坐标 X、Y、Z（米）和原始 R、G、B（0–255）。
     """
-    frame = _snapshot(object)
-    labels = frame["mask"].astype(np.uint8)
-    # Match the browser's instance numbering and overlap priority.
-    for index, instance in enumerate(frame["instance_masks"], 1):
-        labels[instance] = index
-    k = frame["intrinsics"]
-    keep = _measured_region(labels, frame["depth"], k[0, 0])
-    xyz = _points(keep, frame["depth"], k, frame["depth_scale"])
-    cloud = np.column_stack((xyz, frame["rgb"][keep]))
-    return np.array(frame["overlay"]), cloud
+    result = json.loads(_request(object, "application/json"))
+    with Image.open(io.BytesIO(base64.b64decode(result["rgb"]["data"]))) as image:
+        rgb = np.array(image.convert("RGB"))
+    cloud = result["point_cloud"]
+    points = np.frombuffer(base64.b64decode(cloud["data"]), dtype="<f4").reshape(cloud["shape"])
+    return rgb, points.copy()
 
 
 def get_affordance_details(object: str) -> dict:
@@ -36,41 +33,12 @@ def get_affordance_details(object: str) -> dict:
     return frame
 
 
-def _measured_region(labels, depth, fx):
-    """Match cleanRegion in web/pointcloud.js, including its upper median for even counts."""
-    valid = (labels != 0) & (depth != 0)
-    if np.count_nonzero(valid) <= 1:
-        return valid
-
-    keep = np.zeros_like(valid)
-    ids = np.pad(labels, 1)
-    z = np.pad(depth.astype(np.int32), 1)
-    for instance in np.unique(labels[valid]):
-        v, u = np.nonzero(valid & (labels == instance))
-        values = z[v + 1, u + 1]
-        middle = values.size // 2
-        median = np.partition(values, middle)[middle]
-        deviation = np.abs(values - median)
-        mad = np.partition(deviation, middle)[middle]
-        limit = 3 * max(1.4826 * mad, median / fx)
-        nearby = np.zeros(values.size, dtype=bool)
-        for dy in range(3):
-            for dx in range(3):
-                if dy == dx == 1:
-                    continue
-                neighbor = z[v + dy, u + dx]
-                nearby |= ((ids[v + dy, u + dx] == instance) & (neighbor != 0)
-                           & (np.abs(neighbor - values) <= limit))
-        keep[v, u] = (deviation <= limit) & nearby
-    return keep
-
-
-def _snapshot(object):
-    port = int(os.environ.get("AFFORDANCE_WEB_PORT", "8804"))
+def _request(object, accept):
+    port = int(os.environ.get("AFFORDANCE_API_PORT", "8805"))
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
     try:
-        conn.request("POST", "/api/affordance", json.dumps({"object": object}),
-                     {"Content-Type": "application/json"})
+        conn.request("POST", "/api/v1/affordance", json.dumps({"object": object}),
+                     {"Content-Type": "application/json", "Accept": accept})
         response = conn.getresponse()
         if response.status != 200:
             message = json.load(response)["error"]
@@ -79,13 +47,16 @@ def _snapshot(object):
             if response.status == 504:
                 raise TimeoutError(message)
             raise RuntimeError(message)
-        packet = response.read()
+        return response.read()
     except ConnectionRefusedError as exc:
         raise RuntimeError(f"机器人推理服务未监听 {port}，请先执行 "
                            "bash scripts/infer_realman_on_robot_optimized.sh start") from exc
     finally:
         conn.close()
 
+
+def _snapshot(object):
+    packet = _request(object, "application/zip")
     with ZipFile(io.BytesIO(packet)) as archive:
         def image(name):
             return Image.open(io.BytesIO(archive.read(name)))

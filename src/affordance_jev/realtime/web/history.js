@@ -16,9 +16,10 @@
     const outcome = entry.error ? 'error' : entry.mask_pixels ? 'hit' : 'empty';
     const model = entry.model === 'sam3' ? 'SAM 3' : entry.model.toUpperCase();
     const source = labels[entry.trigger] || $('history-source').selectedOptions[0].textContent;
-    const meta = [time, source, '#' + entry.sequence, model, entry.profile, entry.seconds.toFixed(3) + ' s',
+    const cameraName = status?.camera.choices?.[entry.camera];
+    const meta = [time, source, cameraName, '#' + entry.sequence, model, entry.profile, entry.seconds.toFixed(3) + ' s',
       entry.mask_pixels.toLocaleString() + ' px'].filter(Boolean).join(' · ');
-    return {...entry, task, outcome, time, meta};
+    return {...entry, task, outcome, time, meta, cameraName};
   }
 
   function renderList() {
@@ -41,7 +42,7 @@
       badge.className = 'outcome ' + item.outcome;
       badge.textContent = labels[item.outcome];
       const info = document.createElement('small');
-      info.textContent = [labels[item.trigger], '#' + item.sequence, item.time, item.seconds.toFixed(3) + ' s'].filter(Boolean).join(' · ');
+      info.textContent = [labels[item.trigger], item.cameraName, '#' + item.sequence, item.time, item.seconds.toFixed(3) + ' s'].filter(Boolean).join(' · ');
       row.append(name, badge, info);
       row.onclick = () => select(item);
       return row;

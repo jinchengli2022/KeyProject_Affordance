@@ -1,6 +1,6 @@
 # RealMan Orin 本机推理
 
-## 常驻服务与单参数 Python 接口
+## 常驻服务与 HTTP 接口
 
 在机器人项目根目录执行一次 `start`。原版和优化版共用一个用户级 systemd 服务。退出 SSH 或 Python 后模型继续驻留，机器重启后需手动启动。无需 sudo。
 
@@ -9,6 +9,15 @@ cd ~/ke2/affordance
 bash scripts/infer_realman_on_robot_optimized.sh start
 bash scripts/infer_realman_on_robot_optimized.sh status
 ```
+
+打开 [8804 网页](http://127.0.0.1:8804) 可切换头部、左腕和右腕。网页与程序共用当前选择，重启后恢复头部。其他程序从 8805 获取 JSON，包含 Base64 编码的 JPEG 叠加图与小端 float32 区域点云。详见 [HTTP 接口与解码示例](API/README.md#机器人-http-接口)。
+
+```bash
+curl -sS http://127.0.0.1:8805/api/v1/health
+curl -fsS http://127.0.0.1:8805/api/v1/affordance -H 'Content-Type: application/json' -d '{"object":"cup"}' -o result.json
+```
+
+### Python 封装
 
 等 `status` 显示模型就绪、相机按需待命或已收到图像后，在机器人上运行以下 Python 代码。调用方只需 NumPy、Pillow，在其他目录可将 `~/ke2/affordance` 加入 `PYTHONPATH`。
 
@@ -37,7 +46,7 @@ bash scripts/infer_realman_on_robot_optimized.sh stop
 | 原版 | `bash scripts/infer_realman_on_robot_original.sh start` | 保留原始分辨率和提示词 |
 | 优化版 | `bash scripts/infer_realman_on_robot_optimized.sh start` | 优先降低等待时间，分割结果可能有变化 |
 
-本机 ROS 2 订阅头部 RGB-D，Orin GPU 0 执行推理。两个版本默认用 SAM 3 获取前景、PartGLEE 分割部件、Valen 判断功能区域。可追加 `--foreground yoloe`、`--record` 或 `--direct-object --object "refrigerator door"`。用 `--dry-run` 只检查路径和配置。
+本机 ROS 2 按需订阅所选相机 RGB-D，Orin GPU 0 执行推理。两个版本默认用 SAM 3 获取前景、PartGLEE 分割部件、Valen 判断功能区域。可追加 `--foreground yoloe`、`--record` 或 `--direct-object --object "refrigerator door"`。用 `--dry-run` 只检查路径和配置。
 
 网页默认在机器人 `127.0.0.1:8804`。远程查看时在客户端运行 `ssh -NT -L 127.0.0.1:18804:127.0.0.1:8804 realman@100.112.198.97`，打开 [实时网页](http://127.0.0.1:18804)。日志和手动结果在 `data/runs/`，查询归档在 `data/realman_head_rgbd/`。点云坐标系为相机光学坐标系。
 

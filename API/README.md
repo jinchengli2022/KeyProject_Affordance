@@ -1,4 +1,59 @@
-# 可供性识别 Python API
+# 可供性识别 HTTP 与 Python API
+
+## 机器人 HTTP 接口
+
+在机器人 Ubuntu 本机运行。网页控制台使用 `127.0.0.1:8804`，程序调用使用 `127.0.0.1:8805`，两个端口由同一个常驻进程管理，共用模型、相机选择、推理队列及查询历史。启动方式见[机器人实时调用](#机器人实时调用)。
+
+```bash
+curl -sS http://127.0.0.1:8805/api/v1/health
+curl -fsS http://127.0.0.1:8805/api/v1/affordance \
+  -H 'Content-Type: application/json' -d '{"object":"cup"}' -o result.json
+```
+
+`GET /api/v1/health` 返回 `ready`、`model`、`camera`、`camera_state` 和 `busy`，不会取图或触发推理。`standby` 表示按需待命。模型已就绪且相机无已知错误或超时时，`ready` 为真。该状态不保证下次取帧成功。
+
+`POST /api/v1/affordance` 只传 JSON 字段 `object`。支持 `cup`（杯子）、`bottle`（牛奶瓶）、`fridge`（冰箱）。收到请求后锁定首对满足时间要求的 RGB-D，等待推理完成后一次返回 JSON。程序无需安装项目，以下示例只依赖 NumPy 和 Pillow。
+
+```python
+import base64
+import io
+import json
+from urllib.request import Request, urlopen
+
+import numpy as np
+from PIL import Image
+
+request = Request("http://127.0.0.1:8805/api/v1/affordance",
+                  data=json.dumps({"object": "杯子"}).encode(),
+                  headers={"Content-Type": "application/json"})
+with urlopen(request, timeout=120) as response:
+    result = json.load(response)
+
+rgb = np.array(Image.open(io.BytesIO(base64.b64decode(result["rgb"]["data"]))).convert("RGB"))
+cloud = result["point_cloud"]
+points = np.frombuffer(base64.b64decode(cloud["data"]), dtype="<f4").reshape(cloud["shape"])
+print(result["camera"], cloud["frame_id"], result["detected"], rgb.shape, points.shape)
+```
+
+| 字段 | 含义 |
+| --- | --- |
+| `success`、`detected` | 成功处理为 true。detected 表示有目标区域掩膜，区域内可能没有有效深度。 |
+| `object`、`action`、`result_mode` | 实际提示词、操作与模式。冰箱门直出时 action 为 null。 |
+| `camera`、`sequence` | 实际相机和本次服务中的帧号。 |
+| `requested_ns`、`color_stamp_ns`、`depth_stamp_ns` | 请求、彩色图和深度图的机器人时间戳，单位为纳秒。 |
+| `inference_time` | 模型推理秒数，不含取帧、排队和数据传输。 |
+| `rgb` | `encoding=jpeg`，包含 width、height 和 Base64 编码的 data。解码后为与网页一致的叠加图。 |
+| `point_cloud` | `encoding=float32_le`，data 为 Base64 编码的连续小端 float32 数组。shape 为 `[N,6]`，fields 为 `[x,y,z,r,g,b]`。相机光学坐标以米计，原色 RGB 为 0–255。空点云形状为 `[0,6]`。 |
+
+在 8804 网页左侧“图像来源”选择头部、左腕或右腕，下一次网页或 API 请求即使用所选相机。选择对所有调用方生效，刷新页面保留，服务重启默认回到头部。切换清空旧画面，历史仍可查看。取帧、排队或推理中禁止切换。调用方应根据本次响应的 `camera` 和 `point_cloud.frame_id` 选择坐标变换。
+
+| camera | 来源 | 本机实测点云坐标系 |
+| --- | --- | --- |
+| `head` | 头部 | `head_wide_cam_color_optical_frame` |
+| `left_wrist` | 左腕 | `left_arm_wide_cam_depth_optical_frame` |
+| `right_wrist` | 右腕 | `right_arm_wide_cam_depth_optical_frame` |
+
+失败时按 HTTP 状态码处理，JSON 的 `error` 给出原因。参数无效为 400，缺少 JSON 类型为 415，模型未就绪为 503，10 秒内没取得同步帧为 504。无目标仍返回 HTTP 200、叠加图和空点云。8805 不提供网页、历史、日志或控制接口。自定义程序端口可在启动时传 `--api-port`，Python 封装通过 `AFFORDANCE_API_PORT` 指定相同端口。
 
 ## 机器人实时调用
 
@@ -65,7 +120,7 @@ print(result["sequence"], result["mask"].sum(), result["xyz"].shape)
 
 详细字典的 `rgb` 是原图，`overlay` 是网页叠加图（PIL），`xyz` 是未做网页去噪的有效区域坐标（N×3，米）。另有 `depth`、`intrinsics`、`depth_scale`、`mask`、`instance_masks`、`object`、`action`、`result_mode`、`frame_id` 和时序信息。时间戳 `requested_ns`、`color_stamp_ns`、`depth_stamp_ns` 取自机器人时钟，`seconds` 仅为推理耗时。
 
-Python 客户端仍向 `127.0.0.1:8804` 发送 `POST /api/affordance`，请求体为 `{"object":"杯子"}`。HTTP 响应仍为 ZIP，客户端从同一包解码网页的 `overlay.jpg` 并还原点云。自定义 `--web-port` 时给调用端设置同值的 `AFFORDANCE_WEB_PORT`。
+两个 Python 函数的参数与返回类型保留。底层已从 `8804/api/affordance` 迁至 `8805/api/v1/affordance`。直接调用旧 URL 的程序需更新地址。详细字典客户端在同一新端点发送 `Accept: application/zip` 获取原始数据包。已导入旧模块的进程需重启以加载新客户端。
 
 ### 停止服务
 

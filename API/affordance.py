@@ -11,6 +11,7 @@ from PIL import Image
 
 from src.affordance_jev.paths import realtime_paths
 from src.affordance_jev.realtime.backend import Backend
+from src.affordance_jev.realtime.pointcloud import project_points as _points
 from src.affordance_jev.realtime.profiles import load_pipeline
 from src.affordance_jev.realtime.prompts import load_defaults, validate_settings
 
@@ -20,16 +21,6 @@ def _read_image(value):
         with Image.open(value) as image:
             return image.copy()
     return value if isinstance(value, Image.Image) else Image.fromarray(value)
-
-
-def _points(mask, depth, intrinsics, depth_scale):
-    # WebGL/PLY project with JS numbers and round once to float32 at the end.
-    k = np.asarray(intrinsics, dtype=np.float64).reshape(3, 3)
-    v, u = np.nonzero(mask & np.isfinite(depth) & (depth > 0))
-    z = depth[v, u].astype(np.float64) * depth_scale
-    x = (u - k[0, 2]) * z / k[0, 0]
-    y = (v - k[1, 2]) * z / k[1, 1]
-    return np.column_stack((x, y, z)).astype(np.float32)
 
 
 class Affordance:
