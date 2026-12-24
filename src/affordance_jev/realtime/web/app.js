@@ -165,7 +165,15 @@ function render(data) {
   text('source-title', robot ? 'RealMan 头部相机' : camera.source === 'image' ? '本地 RGB 图像' : 'RGB 相机');
   text('serial-label', robot ? '光学坐标系' : '序列号');
   state('camera-dot', camera.connected); state('model-dot', model.state === 'ready');
-  text('camera-status', camera.connected ? (camera.source === 'image' ? '本地 RGB 检查模式' : '相机已连接') : '等待相机 / 连接中断');
+  const cameraState = {
+    standby: '按需待命',
+    waiting: camera.request === 'rgb' ? '正在取 RGB' : '正在取 RGB-D',
+    timeout: camera.timeout === 'rgb' ? 'RGB 取帧超时' : 'RGB-D 配对超时',
+    online: camera.has_depth ? '已收到 RGB-D' : '已收到 RGB 预览',
+    error: '相机订阅异常'
+  };
+  text('camera-status', camera.on_demand ? cameraState[camera.state] :
+    camera.connected ? (camera.source === 'image' ? '本地 RGB 检查模式' : '相机已连接') : '等待相机 / 连接中断');
   text('model-status', model.state === 'error' ? '模型加载失败' : model.message);
   text('fps', `${camera.fps.toFixed(1)} FPS`); text('bandwidth', `${camera.mbps.toFixed(2)} Mbps`);
   renderInferenceTiming(data.inference_timing);
@@ -181,7 +189,8 @@ function render(data) {
   text('task-title', direct ? `${data.settings.object} · ${foreground} 直出` : `${data.settings.object} / ${data.settings.action}`);
   text('run', data.running ? '暂停自动推理' : '开始自动推理');
   $('run').disabled = model.state === 'error';
-  $('once').disabled = model.state !== 'ready' || !camera.connected || applying || data.busy?.trigger === 'web' || data.pending_once;
+  $('once').disabled = model.state !== 'ready' || (!camera.connected && !camera.on_demand) ||
+    applying || data.busy?.trigger === 'web' || data.pending_once;
   let task = data.running ? '自动推理 · 每次读取最新帧' : '自动推理已暂停 · 可切换实时预览';
   if (model.state === 'loading') task = model.message;
   else if (model.state === 'error') task = '请检查页面错误及运行日志';
@@ -190,6 +199,8 @@ function render(data) {
     const source = triggerNames[data.busy.trigger];
     task = `${source} · 帧 #${data.busy.sequence} · ${data.busy.elapsed_seconds.toFixed(1)} s`;
   }
+  else if (camera.on_demand && camera.state === 'standby') task = '相机按需取帧 · 点击单次推理或打开实时预览';
+  else if (camera.on_demand && !camera.connected) task = cameraState[camera.state];
   else if (!camera.connected) task = '等待相机恢复后再读取新帧';
   else if (camera.source === 'image' && result) task = '本地图片检查完成；可修改设置或点击单次推理';
   text('task-status', task);

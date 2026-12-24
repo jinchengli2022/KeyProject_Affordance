@@ -84,6 +84,11 @@ class Runtime:
         self.stop = threading.Event()
         self.frame = None
         self.awaiting_frame = []
+        self.live_waiters = {}
+        self.auto_waiting = False
+        self.auto_frame = None
+        self.capture_kind = None
+        self.capture_timeout = None
         self.snapshots = deque()
         self.traffic = deque(maxlen=300)
         self.camera_error = None
@@ -114,11 +119,22 @@ class Runtime:
             self.threads.append(thread)
             thread.start()
 
+    @property
+    def on_demand(self):
+        return hasattr(self.camera, "take")
+
     def receive(self, metadata, jpeg, size, depth_png=None):
         now = time.monotonic()
         with self.condition:
             self.sequence += 1
             self.frame = Frame(self.sequence, metadata, jpeg, now, datetime.now(timezone.utc).isoformat(), depth_png)
+            self.capture_timeout = None
+            for waiter, needs_depth in list(self.live_waiters.items()):
+                if not needs_depth or depth_png is not None:
+                    waiter.set_result(self.frame)
+                    del self.live_waiters[waiter]
+            if self.auto_waiting and depth_png is not None:
+                self.auto_frame, self.auto_waiting = self.frame, False
             # Pin the first matching pair in the capture thread. A burst of frames must
             # not replace it while the HTTP thread is waiting to run.
             if self.awaiting_frame and depth_png is not None:
@@ -132,6 +148,40 @@ class Runtime:
                 self.traffic.popleft()
             self.camera_error = None
             self.condition.notify_all()
+
+    def live_frame(self, needs_depth):
+        """Concurrent preview clients can share a capture, including a query's frame."""
+        with self.condition:
+            if not self.on_demand:
+                return self.frame
+            waiter = Future()
+            self.live_waiters[waiter] = needs_depth
+            self.condition.notify_all()
+            self.condition.wait_for(lambda: waiter.done() or self.stop.is_set(), timeout=STALE_SECONDS)
+            self.live_waiters.pop(waiter, None)
+            return waiter.result() if waiter.done() else None
+
+    def pull_frames(self, stream):
+        while not self.stop.is_set():
+            with self.condition:
+                self.capture_kind = None
+                self.condition.wait_for(lambda: self.stop.is_set() or self.awaiting_frame
+                                        or self.auto_waiting or self.live_waiters)
+                if self.stop.is_set():
+                    return
+                rgbd = bool(self.awaiting_frame or self.auto_waiting or any(self.live_waiters.values()))
+                self.capture_kind = "rgbd" if rgbd else "rgb"
+                # Reject delayed images before PNG encoding. receive() checks each
+                # individual query again if new callers arrived during this read.
+                since = (self.awaiting_frame[0].requested_ns if self.awaiting_frame
+                         else time.time_ns() - STALE_SECONDS * 1_000_000_000)
+                deadline = time.monotonic() + STALE_SECONDS
+            packet = self.camera.take(stream, rgbd, since, deadline)
+            if packet is not None:
+                self.receive(*packet)
+            else:
+                with self.condition:
+                    self.capture_timeout = self.capture_kind
 
     def log(self, message):
         timestamp = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S")
@@ -151,6 +201,9 @@ class Runtime:
         while not self.stop.is_set():
             try:
                 stream = self.camera.start()
+                if self.on_demand:
+                    self.pull_frames(stream)
+                    return
                 while not self.stop.is_set():
                     self.receive(*read(stream))
             except Exception as exc:
@@ -180,6 +233,7 @@ class Runtime:
         """Called under the condition lock. Capture before waiting for the shared GPU."""
         query = Query(trigger, deepcopy(settings), self.revision)
         self.awaiting_frame.append(query)
+        self.condition.notify_all()
         self.condition.wait_for(lambda: query not in self.awaiting_frame
                                 or self.stop.is_set() or self.model_state == "error", timeout=10)
         if query in self.awaiting_frame:
@@ -206,6 +260,12 @@ class Runtime:
                         auto_epoch = None
                     else:
                         frame, query = self.frame, None
+                        if self.on_demand:
+                            frame = self.auto_frame
+                            if self.running and not self.auto_waiting and (
+                                    not frame or time.monotonic() - frame.received >= STALE_SECONDS):
+                                self.auto_waiting = True
+                                self.condition.notify_all()
                         token = (frame.sequence, self.revision) if frame else None
                         fresh = frame and (self.args.source_image or time.monotonic() - frame.received < STALE_SECONDS)
                         if (not fresh or self.camera_error or not (self.running or self.once)
@@ -217,6 +277,7 @@ class Runtime:
                         if self.running and self.auto_started is None:
                             self.auto_started = time.monotonic()
                         self.once, last_token = False, token
+                        self.auto_frame = None
                     trigger = query.trigger if query else ("auto" if auto_epoch is not None else "web")
                     record_this = self.recording and trigger != "auto"
                     self.inference_count += 1
@@ -420,6 +481,8 @@ class Runtime:
                 if self.running != (mode == "run"):
                     self.reset_auto_stats()
                 self.running = mode == "run"
+                if not self.running:
+                    self.auto_frame, self.auto_waiting = None, False
                 local_once = mode == "once" and getattr(self.args, "realman_local", False)
                 self.once = mode == "once" and not local_once
                 if local_once:
@@ -434,6 +497,9 @@ class Runtime:
             now = time.monotonic()
             age = now - self.frame.received if self.frame else None
             connected = self.frame and (self.args.source_image or age < STALE_SECONDS) and not self.camera_error
+            state = ("error" if self.camera_error else "online" if connected else
+                     "timeout" if self.capture_timeout else "waiting" if self.capture_kind or not self.on_demand
+                     else "standby")
             samples = list(self.traffic)
             span = samples[-1][0] - samples[0][0] if len(samples) > 1 else 0
             result = dict(self.results[self.latest_id]["info"]) if self.latest_id else None
@@ -453,6 +519,9 @@ class Runtime:
             return {
                 "session": self.session,
                 "camera": {"connected": bool(connected), "error": self.camera_error,
+                           "on_demand": self.on_demand, "state": state,
+                           "request": self.capture_kind, "timeout": self.capture_timeout,
+                           "has_depth": bool(self.frame and self.frame.depth_png is not None),
                            "fps": (len(samples) - 1) / span if span and connected else 0,
                            "mbps": sum(n for _, n in samples[1:]) * 8 / span / 1e6 if span and connected else 0,
                            "sequence": self.sequence, "received_age_seconds": age,
@@ -667,11 +736,8 @@ def make_server(runtime):
                     self.send({**runtime.defaults, "supports_direct_object": True,
                                "foreground_selector": runtime.config.get("foreground_selector", {})})
                 elif path in ("/api/live.jpg", "/api/live/cloud.bin"):
-                    # Each request samples the newest frame once. A slow client
-                    # never accumulates an unbounded MJPEG stream in its tunnel.
                     after = parse_qs(urlsplit(self.path).query).get("after", [None])[0]
-                    with runtime.condition:
-                        frame = runtime.frame
+                    frame = runtime.live_frame(path.endswith(".bin"))
                     if not frame or str(frame.sequence) == after:
                         self.send(b"", status=204)
                     elif path.endswith(".jpg"):
@@ -763,12 +829,15 @@ def make_server(runtime):
             self.end_headers()
             previous = 0
             while not runtime.stop.is_set():
-                with runtime.condition:
-                    runtime.condition.wait_for(
-                        lambda: runtime.stop.is_set() or (runtime.frame and runtime.frame.sequence != previous),
-                        timeout=1,
-                    )
-                    frame = runtime.frame
+                if runtime.on_demand:
+                    frame = runtime.live_frame(False)
+                else:
+                    with runtime.condition:
+                        runtime.condition.wait_for(
+                            lambda: runtime.stop.is_set() or (runtime.frame and runtime.frame.sequence != previous),
+                            timeout=1,
+                        )
+                        frame = runtime.frame
                 if not frame or frame.sequence == previous:
                     continue
                 previous = frame.sequence

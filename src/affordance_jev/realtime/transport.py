@@ -9,13 +9,19 @@ import threading
 
 
 def read_exact(stream, size):
-    data = bytearray()
-    while len(data) < size:
-        chunk = stream.read(size - len(data))
-        if not chunk:
+    data = stream.read(size)
+    if len(data) == size:
+        return data
+    # Unbuffered pipes may split a JPEG / PNG into many reads.
+    chunks = [data]
+    remaining = size - len(data)
+    while remaining:
+        part = stream.read(remaining)
+        if not part:
             raise EOFError('相机数据流已关闭')
-        data.extend(chunk)
-    return bytes(data)
+        chunks.append(part)
+        remaining -= len(part)
+    return b''.join(chunks)
 
 
 def read_frame(stream):
@@ -106,11 +112,13 @@ class ProcessCamera:
             self.stop_stream()
 
 
-def realman_command(fps, python="/usr/bin/python3"):
+def realman_command(fps, python="/usr/bin/python3", *, pull=False):
     # Pass the subscriber inline so neither mode updates a robot program on disk.
     source = Path(__file__).with_name('realman_head_camera.py').read_text()
     profile = Path(__file__).with_name('realman_udp.xml').read_text()
     launch = shlex.join([python, '-u', '-c', source, '--fps', str(fps)])
+    if pull:
+        launch += ' --pull'
     command = f"""set -e
 umask 077
 if [[ -f /rm_app/rm_robot_ws/install/setup.bash ]]; then
@@ -149,4 +157,15 @@ class LocalRealManHeadCamera(ProcessCamera):
         print('通过本机 ROS 2 订阅 RealMan 头部相机', flush=True)
 
     def process_command(self):
-        return realman_command(self.args.fps)
+        return realman_command(self.args.fps, pull=True)
+
+    def take(self, stream, rgbd, since_ns, deadline):
+        """One request at a time on the local pipe. Both ends share the robot clock."""
+        with self.lock:
+            if self.closed:
+                raise EOFError('相机连接已关闭')
+            kind = 'D' if rgbd else 'C'
+            self.process.stdin.write(f'{kind} {since_ns} {deadline}\n'.encode())
+        if read_exact(stream, 1) == b'\0':
+            return None
+        return read_rgbd_frame(stream) if rgbd else read_frame(stream)

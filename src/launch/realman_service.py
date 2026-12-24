@@ -35,10 +35,16 @@ def status(state, env):
         conn.close()
     model, camera = info["model"], info["camera"]
     message = model["error"] or model["message"]
-    source = f'在线 · 帧 {camera["sequence"]}' if camera["connected"] else "等待配对帧"
-    print(f'模型 {model["foreground"]} · {message} | RGB-D {source}')
+    standby = camera.get("state") == "standby"
+    source = "按需待命" if standby else "等待取帧"
+    if camera["connected"]:
+        kind = "RGB-D" if camera.get("has_depth", True) else "RGB 预览"
+        source = f'{kind} · 帧 {camera["sequence"]}'
+    elif camera.get("timeout"):
+        source = "RGB-D 配对超时" if camera["timeout"] == "rgbd" else "RGB 取帧超时"
+    print(f'模型 {model["foreground"]} · {message} | 相机 {camera["error"] or source}')
     print("网页自动推理中" if info["running"] else "按需推理")
-    return 0 if model["state"] == "ready" and camera["connected"] else 1
+    return 0 if model["state"] == "ready" and (standby or camera["connected"]) else 1
 
 
 def main(profile, args):
