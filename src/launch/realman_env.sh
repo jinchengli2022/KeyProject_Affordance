@@ -1,3 +1,5 @@
+#!/usr/bin/env bash
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then set -euo pipefail; fi
 # 在机器人入口的子 shell 中加载，所有环境和缓存均与登录环境隔离。
 project="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 cd "$project"
@@ -27,3 +29,7 @@ start_realman_inference() {
   shift
   exec "${PARTGLEE_PYTHON:-$CONDA_ROOT/envs/partglee/bin/python}" -m affordance_jev.realtime.robot "$@"
 }
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  start_realman_inference "$@"
+fi
