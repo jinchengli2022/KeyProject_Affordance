@@ -12,7 +12,8 @@
     const direct = entry.mode.endsWith('_direct');
     const date = new Date(entry.time);
     const time = date.toLocaleDateString('sv-SE') + ' ' + date.toLocaleTimeString('zh-CN', {hour12: false});
-    const task = direct ? entry.object + ' · 物体直出' : [entry.object, entry.action].filter(Boolean).join(' / ');
+    const target = entry.requested_object && (direct ? '冰箱门缝' : {bottle: '牛奶瓶', cup: '水杯'}[entry.object]);
+    const task = [target, entry.object, direct ? '物体直出' : entry.action].filter(Boolean).join(' · ');
     const outcome = entry.error ? 'error' : entry.mask_pixels ? 'hit' : 'empty';
     const model = entry.model === 'sam3' ? 'SAM 3' : entry.model.toUpperCase();
     const source = labels[entry.trigger] || $('history-source').selectedOptions[0].textContent;
@@ -26,7 +27,7 @@
     const term = $('history-search').value.trim().toLowerCase();
     const filter = $('history-filter').value;
     const visible = entries.filter(item => (!filter || [item.trigger, item.outcome].includes(filter)) &&
-      (item.task + ' ' + item.meta).toLowerCase().includes(term));
+      [item.task, item.meta, item.key, item.requested_object].join(' ').toLowerCase().includes(term));
     const count = visible.length + ' / ' + entries.length + ' 条';
     const scope = limit ? '网页手动与 API 各保留最近 ' + limit + ' 条'
       : $('history-source').value === 'legacy' ? '旧版单次记录未区分来源' : '仅筛选已加载的记录';
@@ -100,6 +101,9 @@
       showImage(info, 'overlay_url');
       const downloads = [['下载掩膜', info.mask_url], ['下载 RGB', info.rgb_url], ['深度 PNG', info.depth_url],
         ['结果 JSON', info.details_url], ...(info.instances || []).map(i => ['实例 #' + i.id, i.url])];
+      if (item.requested_object && !item.error) {
+        downloads.unshift(['下载 API 结果（含点云）', '/api/history/' + item.key + '/affordance.json']);
+      }
       $('history-files').replaceChildren(...downloads.filter(([, url]) => url).map(([label, url]) => {
         const link = document.createElement('a');
         link.className = 'button secondary';
@@ -108,7 +112,8 @@
         link.textContent = label;
         return link;
       }));
-      text('history-json', JSON.stringify({settings: data.settings, timing: data.timing, forward_calls: data.forward_calls,
+      text('history-json', JSON.stringify({history_key: item.key, requested_object: item.requested_object,
+        camera: item.camera, settings: data.settings, timing: data.timing, forward_calls: data.forward_calls,
         instances: data.instances, foreground_decisions: data.foreground_decisions,
         function_decisions: data.function_decisions, requests: data.requests}, null, 2));
       $('history-details').open = false;

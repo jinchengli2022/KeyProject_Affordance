@@ -20,6 +20,7 @@ def summary(key, details):
     return {
         "key": key, "time": result.get("completed_at") or result.get("recorded_at") or result["received_at"],
         "object": result["object"], "action": result.get("action"), "sequence": result["sequence"],
+        "requested_object": result.get("requested_object"),
         "camera": details.get("camera", {}).get("camera", {}).get("id"),
         "seconds": result["seconds"], "mask_pixels": result["mask_pixels"], "error": result.get("error"),
         "mode": result.get("result_mode", "functional"), "trigger": result.get("trigger"),
@@ -97,7 +98,7 @@ class History:
         brief = json.dumps(summary(key, details), ensure_ascii=False)
         with self.lock:
             if not self.db:
-                return
+                return False
             try:
                 with self.db:
                     self.db.execute("INSERT INTO queries VALUES (?, ?, ?)", (key, trigger, brief))
@@ -106,8 +107,10 @@ class History:
                     self.db.execute("""DELETE FROM queries WHERE rowid IN (
                             SELECT rowid FROM queries WHERE trigger=? ORDER BY rowid DESC LIMIT -1 OFFSET ?
                         )""", (trigger, PER_MODE))
+                return True
             except sqlite3.Error as exc:
                 self.failed(exc)
+                return False
 
     def entries(self, source, page):
         if source in ("recent", "legacy"):
