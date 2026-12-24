@@ -1,6 +1,5 @@
-"""Read the robot's running ROS 2 head camera and stream paired JPEG / uint16 PNG."""
+"""Read the robot's running ROS 2 head camera on demand or as a continuous stream."""
 import argparse
-from functools import partial
 import json
 import os
 import select
@@ -42,63 +41,147 @@ def depth_png(msg):
                            [cv2.IMWRITE_PNG_COMPRESSION, 1])
     if not ok:
         raise RuntimeError('深度图 PNG 编码失败')
-    return png.tobytes()
+    return memoryview(png).cast('B')
+
+
+class HeadCamera:
+    """One ROS node, with subscriptions only for the active consumers."""
+
+    def __init__(self, node):
+        self.node = node
+        self.subscriptions = {}
+        self.info = {}
+        self.sequence = 0
+        self.last_depth = 0
+        self.filters = None
+
+    def subscribe(self, channel):
+        if channel in self.subscriptions:
+            return
+        color = channel == 'color'
+        image = self.node.create_subscription(
+            CompressedImage if color else Image, COLOR if color else DEPTH,
+            self.on_color if color else self.on_depth, qos_profile_sensor_data)
+        info = self.node.create_subscription(
+            CameraInfo, f'{HEAD}/{channel}/camera_info',
+            lambda msg: self.info.update({channel: msg}), qos_profile_sensor_data)
+        self.subscriptions[channel] = (image, info)
+
+    def release(self, channel):
+        self.filters = None
+        for subscription in self.subscriptions.pop(channel, ()):
+            self.node.destroy_subscription(subscription)
+        self.info.pop(channel, None)
+
+    def on_color(self, msg):
+        if 'color' not in self.info or stamp_ns(msg.header) < self.since:
+            return
+        if self.filters:
+            self.filters[0].signalMessage(msg)
+        else:
+            self.result = (msg, None)
+
+    def on_depth(self, msg):
+        if self.filters and 'depth' in self.info and stamp_ns(msg.header) >= self.since:
+            self.filters[1].signalMessage(msg)
+
+    def accept(self, color, depth):
+        # A previous RGB-D request may have left an unmatched image in the queue.
+        if min(stamp_ns(color.header), stamp_ns(depth.header)) >= self.since:
+            self.result = (color, depth)
+
+    def take(self, rgbd, since, deadline, idle):
+        self.since, self.result = since, None
+        self.subscribe('color')
+        if rgbd:
+            self.subscribe('depth')
+            self.last_depth = time.monotonic()
+            if self.filters is None:
+                self.filters = [message_filters.SimpleFilter(), message_filters.SimpleFilter()]
+                sync = message_filters.ApproximateTimeSynchronizer(self.filters, queue_size=6, slop=1/60)
+                sync.registerCallback(self.accept)
+        else:
+            self.filters = None
+            if time.monotonic() - self.last_depth >= idle:
+                self.release('depth')
+        while rclpy.ok():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            if select.select([sys.stdin], [], [], 0)[0]:
+                raise EOFError
+            rclpy.spin_once(self.node, timeout_sec=min(remaining, 0.25))
+            if self.result:
+                color, depth = self.result
+                self.result = None
+                return color, depth
+
+    def write(self, color, depth):
+        if 'jpeg' not in color.format.lower():
+            raise ValueError(f'头部彩色图格式为 {color.format}，需要 JPEG')
+        jpeg = memoryview(color.data)
+        info = calibration(self.info['color'])
+        color_ns = stamp_ns(color.header)
+        camera = dict(name='RealMan 头部 RGB-D', width=info['width'], height=info['height'],
+                      color_topic=COLOR, depth_topic=DEPTH, color_info=info)
+        self.sequence += 1
+        meta = dict(camera=camera, frame_number=self.sequence, color_stamp_ns=color_ns,
+                    color_frame_id=color.header.frame_id, jpeg_bytes=len(jpeg))
+        png = b''
+        if depth is not None:
+            png = depth_png(depth)
+            depth_ns = stamp_ns(depth.header)
+            camera['depth_info'] = calibration(self.info['depth'])
+            meta.update(depth_stamp_ns=depth_ns, depth_frame_id=depth.header.frame_id,
+                        sync_delta_ms=(depth_ns - color_ns) / 1e6, depth_encoding=depth.encoding,
+                        depth_unit_m=0.001, depth_png_bytes=len(png))
+        meta['remote_time'] = time.time()
+        header = json.dumps(meta, separators=(',', ':')).encode()
+        # -u makes stdout unbuffered. Avoid copying three large buffers into one.
+        for block in (struct.pack('!I', len(header)) + header, jpeg, png):
+            sys.stdout.buffer.write(block)
+        sys.stdout.buffer.flush()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--fps', type=int, required=True, help='最大传输帧率')
+    parser.add_argument('--pull', action='store_true')
     args = parser.parse_args()
     cv2.setNumThreads(1)
     rclpy.init(args=[])
     node = rclpy.create_node(f'affordance_head_rgbd_{os.getpid()}',
                              enable_rosout=False, start_parameter_services=False)
-    info = {}
-    sequence = 0
+    camera = HeadCamera(node)
+    idle = 3
     next_send = 0.0
-
-    def send(color, depth):
-        nonlocal sequence, next_send
-        now = time.monotonic()
-        if now < next_send or len(info) != 2:
-            return
-        if 'jpeg' not in color.format.lower():
-            raise ValueError(f'头部彩色图格式为 {color.format}，需要 JPEG')
-        jpeg = bytes(color.data)
-        png = depth_png(depth)
-        color_ns, depth_ns = stamp_ns(color.header), stamp_ns(depth.header)
-        sequence += 1
-        header = json.dumps({
-            'camera': {'name': 'RealMan 头部 RGB-D', 'width': info['color']['width'],
-                       'height': info['color']['height'], 'color_topic': COLOR, 'depth_topic': DEPTH,
-                       'color_info': info['color'], 'depth_info': info['depth']},
-            'frame_number': sequence, 'color_stamp_ns': color_ns, 'depth_stamp_ns': depth_ns,
-            'color_frame_id': color.header.frame_id, 'depth_frame_id': depth.header.frame_id,
-            'sync_delta_ms': (depth_ns - color_ns) / 1e6, 'depth_encoding': depth.encoding,
-            'depth_unit_m': 0.001,
-            'remote_time': time.time(), 'jpeg_bytes': len(jpeg), 'depth_png_bytes': len(png),
-        }, separators=(',', ':')).encode()
-        sys.stdout.buffer.write(struct.pack('!I', len(header)) + header + jpeg + png)
-        sys.stdout.buffer.flush()
-        next_send = now + 1 / args.fps
-
-    def update(channel, msg):
-        info[channel] = calibration(msg)
-
     try:
-        for channel in ('color', 'depth'):
-            node.create_subscription(CameraInfo, f'{HEAD}/{channel}/camera_info',
-                                     partial(update, channel), qos_profile_sensor_data)
-        color = message_filters.Subscriber(node, CompressedImage, COLOR, qos_profile=qos_profile_sensor_data)
-        depth = message_filters.Subscriber(node, Image, DEPTH, qos_profile=qos_profile_sensor_data)
-        # Half the native 30 Hz period keeps each color sample with its nearest depth frame.
-        sync = message_filters.ApproximateTimeSynchronizer([color, depth], queue_size=6, slop=1/60)
-        sync.registerCallback(send)
-        print(f'订阅 {COLOR} 和 {DEPTH}，最多传输 {args.fps} 对/秒', file=sys.stderr, flush=True)
-        # The parent closes stdin when the service exits (local pipe or SSH).
-        while rclpy.ok() and not select.select([sys.stdin], [], [], 0)[0]:
-            rclpy.spin_once(node, timeout_sec=0.25)
-    except BrokenPipeError:
+        while rclpy.ok():
+            if args.pull:
+                if camera.subscriptions and not select.select([sys.stdin], [], [], idle)[0]:
+                    camera.release('depth')
+                    camera.release('color')
+                line = sys.stdin.buffer.readline()
+                if not line:
+                    break
+                kind, since, deadline = line.split()
+                rgbd, since, deadline = kind == b'D', int(since), float(deadline)
+            else:
+                rgbd, since, deadline = True, 0, float('inf')
+            if args.pull and next_send > time.monotonic() and select.select(
+                    [sys.stdin], [], [], max(0, next_send - time.monotonic()))[0]:
+                break
+            pair = camera.take(rgbd, since, deadline, idle)
+            if not args.pull and time.monotonic() < next_send:
+                continue  # Keep draining the continuous SSH stream between sends.
+            if pair is None:
+                sys.stdout.buffer.write(b'\0')
+                continue
+            next_send = time.monotonic() + 1 / args.fps
+            if args.pull:
+                sys.stdout.buffer.write(b'\1')
+            camera.write(*pair)
+    except (EOFError, BrokenPipeError):
         pass
     finally:
         node.destroy_node()

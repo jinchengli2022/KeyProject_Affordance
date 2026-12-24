@@ -40,7 +40,7 @@ def check_live(script, port):
     subprocess.run(["bash", script, "start", "--web-port", str(port), "--object", "bottle",
                     "--action", "grasp"], check=True)
     try:
-        # Wait for this server to bind and for a live, paired RGB-D frame.
+        # Polling status must not activate the ROS image subscriptions.
         deadline = time.monotonic() + 600
         status = {}
         requested = False
@@ -54,11 +54,17 @@ def check_live(script, port):
                 continue
             if status["model"]["state"] == "error":
                 raise RuntimeError(status["model"]["error"])
-            if status["camera"]["connected"] and not requested:
+            if status["model"]["state"] == "ready" and not requested:
+                assert status["camera"]["state"] == "standby" and status["camera"]["sequence"] == 0
                 html = read("/")
                 assert b'average-inference-time' in html and b'latest-inference-time' in html
                 assert b'timeline.js' not in html and read("/frames.js")
-                assert read("/api/live.jpg").startswith(b"\xff\xd8") and read("/api/live/cloud.bin")
+                assert read("/api/live.jpg").startswith(b"\xff\xd8")
+                preview = json.loads(read("/api/status"))["camera"]
+                assert preview["sequence"] == 1 and not preview["has_depth"]
+                assert read("/api/live/cloud.bin")
+                cloud = json.loads(read("/api/status"))["camera"]
+                assert cloud["sequence"] == 2 and cloud["has_depth"]
                 with urlopen(Request(f"http://127.0.0.1:{port}/api/control", data=b'{"mode":"once"}',
                                      headers={"Content-Type": "application/json"}), timeout=5) as response:
                     response.read()

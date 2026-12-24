@@ -79,6 +79,8 @@ bash scripts/infer_realtime_realman_head_rgbd.sh --record
 
 新机读取 `/head_wide_cam/color/image_raw/compressed` 和 `/head_wide_cam/depth/image_raw`，根据 ROS 消息时间戳配对。两路 `camera_info` 均为 1280×720，坐标系均为 `head_wide_cam_color_optical_frame`。彩色图为 JPEG，深度图为 16UC1。默认每秒最多传 5 对，可用 `--fps` 调整。旧机的 `rm_robot_bringup` 环境保留 `/head_cam` 订阅。
 
+机器人本机的模型与 ROS 2 进程常驻。相机显示“按需待命”时，可直接点击“单次推理”或调用 API。查看状态、历史或同帧结果不会取新图。普通实时预览只请求 JPEG，实时点云及识别才请求同步 RGB-D。自动推理在准备好处理下一帧时取图。并发请求可共享满足各自时间条件的同一帧。连续 3 秒没有取帧请求时会解除本项目的图像和内参订阅，下次取帧可能需要等待 ROS 2 重新连接。待命状态不表示相机硬件已经过检查。
+
 两种模式都使用 RGB 进行推理。网页的“下载深度 PNG”对应当前显示的结果帧。勾选“另存查询文件”或启动时加 `--record` 后，网页手动和 API 查询的 RGB、16 位无损 `depth.png`、掩膜及 `result.json` 存入 `data/realman_head_rgbd/<会话>/frame_<序号>/`。`result.json` 的 `camera` 字段包含两路时间戳、时间差、深度单位和相机标定。手动点击“保存本次结果”也会保存同帧深度。
 
 ### 同帧对比与推理时长

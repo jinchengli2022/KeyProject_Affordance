@@ -204,7 +204,8 @@ window.frameViewer = (() => {
   function refresh() {
     if (!state || document.hidden) return;
     const {camera, result: item} = state;
-    if (!paired && !live.request && camera.connected && camera.sequence > (live.sequence || 0)) {
+    if (!paired && !live.request && (camera.on_demand ||
+        (camera.connected && camera.sequence > (live.sequence || 0)))) {
       void load(live, null, cloud.wants('live'));
     }
     if (!result.request && item) {
