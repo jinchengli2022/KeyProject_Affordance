@@ -13,7 +13,7 @@ def git(*args, **kwargs):
 # Only these application files go to the device. A new server tool is never
 # included just because it happens to live beside the runtime modules.
 FILES = {
-    ".gitignore", "API/__init__.py", "API/affordance.py", "API/robot.py",
+    ".gitignore", "API/README.md", "API/__init__.py", "API/affordance.py", "API/robot.py",
     "config/requirements-orin-partglee.txt", "config/requirements-orin-valen-4b-sft.txt",
     "scripts/infer_realman_on_robot_original.sh", "scripts/infer_realman_on_robot_optimized.sh",
     "src/launch/realman_env.sh", "src/launch/realman_service.py", "config/realtime_prompts.json",

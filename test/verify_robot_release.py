@@ -103,10 +103,10 @@ def check_live(script, port):
                 assert any("bottle / grasp" in line for line in json.loads(read("/api/logs"))["lines"])
                 print("历史图像、掩膜、深度逐字节一致，日志可读", entry["key"], flush=True)
                 subprocess.run(["bash", script, "status"], check=True)
-                from API import get_affordance
+                from API import get_affordance, get_affordance_details
                 os.environ["AFFORDANCE_WEB_PORT"] = str(port)
                 for name, target in (("冰箱", "refrigerator door"), ("杯子", "cup"), ("牛奶瓶", "bottle")):
-                    r = get_affordance(object=name)
+                    r = get_affordance_details(object=name)
                     assert min(r["color_stamp_ns"], r["depth_stamp_ns"]) >= r["requested_ns"]
                     assert r["object"] == target and r["action"] == (None if name == "冰箱" else "grasp")
                     assert r["mask"].shape == r["depth"].shape == r["rgb"].shape[:2]
@@ -120,6 +120,16 @@ def check_live(script, port):
                     assert latest["trigger"] == "api" and latest["sequence"] == r["sequence"]
                     print(name, r["sequence"], r["result_mode"], int(r["mask"].sum()), r["seconds"], flush=True)
                 assert r["sequence"] == 6
+                import io
+                import numpy as np
+                from PIL import Image
+                rgb, points = get_affordance(object="杯子")
+                latest = json.loads(read("/api/history"))["items"][0]
+                assert latest["trigger"] == "api" and latest["sequence"] == 7
+                overlay = read(f"/api/history/{latest['key']}/overlay.jpg")
+                np.testing.assert_array_equal(rgb, np.asarray(Image.open(io.BytesIO(overlay))))
+                assert points.dtype == np.float32 and points.shape[1] == 6
+                print("叠加图与历史一致", rgb.shape, "实测点云", points.shape)
                 return
         raise TimeoutError((status.get("model"), status.get("camera")))
     finally:

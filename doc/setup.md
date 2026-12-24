@@ -122,7 +122,7 @@ RGB-D 模式的网页在两张预览图下方提供 WebGL 点云窗口。折叠�
 | 优化前 | `bash scripts/infer_realman_on_robot_original.sh start` | `standard` |
 | 优化后 | `bash scripts/infer_realman_on_robot_optimized.sh start` | `orin` |
 
-启动后用同一脚本的 `status` 查看模型与相机是否就绪。默认按需推理，Python 只需传入物体名，详见[机器人实时调用](../API/README.md#机器人实时调用)。退出 SSH 不会关闭服务。远程查看[网页](http://127.0.0.1:18804/)时在客户端单独建立端口转发。
+启动后用同一脚本的 `status` 查看模型与相机是否就绪。Python 调用 `rgb, point_cloud = get_affordance(object="杯子")` 返回本次网页叠加图和区域实测点云（XYZ 米制坐标及原色 RGB）。原字典改用 `get_affordance_details(object)`。详见[机器人实时调用](../API/README.md#机器人实时调用)。退出 SSH 不会关闭服务。远程查看[网页](http://127.0.0.1:18804/)时在客户端单独建立端口转发。
 
 ```bash
 ssh -NT -L 127.0.0.1:18804:127.0.0.1:8804 realman@100.112.198.97

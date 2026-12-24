@@ -15,11 +15,32 @@ bash scripts/infer_realman_on_robot_optimized.sh status
 ```python
 from API import get_affordance
 
-result = get_affordance(object="牛奶瓶")
-print(result["sequence"], result["mask"].sum(), result["xyz"].shape)
+rgb, point_cloud = get_affordance(object="杯子")
+print(rgb.shape, point_cloud.shape)
 ```
 
-| object | 物体提示词 | 输出 |
+唯一输入 `object` 是物体名称字符串。每次调用只发一次请求，返回两个同帧的 NumPy 数组。
+
+| 返回顺序 | 类型与形状 | 内容 |
+| --- | --- | --- |
+| 1. `rgb` | `uint8`，`(H, W, 3)` | 对应本次查询的网页结果图。原始画面上叠加区域染色，通道顺序为 RGB。冰箱门保留实例分色和编号。 |
+| 2. `point_cloud` | `float32`，`(N, 6)` | 对应网页勾选“仅显示可供性区域”或“仅显示物体实例”后下载的实测点。每行是 `[X, Y, Z, R, G, B]`。 |
+
+前三列为相机光学坐标，单位米，X 向右、Y 向下、Z 向前。后三列为采集图像的原色，数值 0–255。点云按像素行序排列，逐实例剔除无效深度、离群点和孤立点，不包含“稠密预览”估算的点。多扇门合并成一个点云。未识别到目标时仍返回结果图，点云形状为 `(0, 6)`。区域内没有可用深度时也会得到空点云。
+
+以下代码直接使用上一次调用的结果。
+
+```python
+import numpy as np
+from PIL import Image
+
+Image.fromarray(rgb).save("result.png")
+np.save("point_cloud.npy", point_cloud)
+xyz = point_cloud[:, :3]                       # 米
+colors = point_cloud[:, 3:].astype(np.uint8)  # RGB
+```
+
+| object | 物体提示词 | 识别方式 |
 | --- | --- | --- |
 | 冰箱、冰箱门、fridge、refrigerator | `refrigerator door` | 门面实例直出，`action=None` |
 | 杯子、cup | `cup` | `grasp` 抓握区域 |
@@ -27,11 +48,26 @@ print(result["sequence"], result["mask"].sum(), result["xyz"].shape)
 
 机器人本机的模型与 ROS 2 进程常驻。相机显示“按需待命”时，可直接点击“单次推理”或调用 API。查看状态、历史或同帧结果不会取新图。每次点击“单次推理”或调用 API 取一对同步 RGB-D。并发请求可共享满足各自时间条件的同一帧。连续 3 秒没有取帧请求时会解除本项目的图像和内参订阅，下次取帧可能需要等待 ROS 2 重新连接。待命状态不表示相机硬件已经过检查。
 
-服务在接到请求后，取首对 RGB 和深度采集时间均不早于请求的同步帧，先固定帧再排队推理。相机传输和采样间隔会带来等待，10 秒内无符合条件的配对帧会抛出 `TimeoutError`。未检出目标时正常返回空掩膜。网页和 Python 共用相机、模型和查询队列。网页填好物体与操作，直接点击“单次推理”即可按当前表单识别。API 仍只传 `object`，不改变网页设置、当前输入和结果。
+服务在接到请求后，取首对 RGB 和深度采集时间均不早于请求的同步帧，先固定帧再排队推理。相机传输和采样间隔会带来等待，10 秒内无符合条件的配对帧会抛出 `TimeoutError`。网页和 Python 共用相机、模型和查询队列。网页填好物体与操作，直接点击“单次推理”即可按当前表单识别。API 仍只传 `object`，不改变网页设置、当前输入和结果。
 
 在“查询历史 → 最近查询”按“网页手动”或“API”筛选，各保留最近 100 条。API 新结果会加入打开的列表，当前回看的图像保持不变。
 
-返回字典包含 `rgb`（H×W×3 uint8）、`depth`（H×W uint16）、`intrinsics`（3×3）、`depth_scale`（米）、`mask`（布尔数组）、`instance_masks`、`overlay`（PIL 图像）和 `xyz`（掩膜内有效深度投影的相机系 N×3 米制点）。`requested_ns`、`color_stamp_ns`、`depth_stamp_ns` 为机器人端请求和采集时间，`seconds` 仅为推理耗时。默认连接 `127.0.0.1:8804`，自定义 `--web-port` 时给调用端设置同值的 `AFFORDANCE_WEB_PORT`。
+### 从旧版字典迁移
+
+`get_affordance(object)` 改为直接解包两个数组。旧代码若使用 `result["mask"]`、`result["xyz"]` 等字段，请改用 `get_affordance_details(object)`。两个入口各自发起一次新查询。要保留同一帧，只选其中一个调用。
+
+```python
+from API import get_affordance_details
+
+result = get_affordance_details(object="牛奶瓶")
+print(result["sequence"], result["mask"].sum(), result["xyz"].shape)
+```
+
+详细字典的 `rgb` 是原图，`overlay` 是网页叠加图（PIL），`xyz` 是未做网页去噪的有效区域坐标（N×3，米）。另有 `depth`、`intrinsics`、`depth_scale`、`mask`、`instance_masks`、`object`、`action`、`result_mode`、`frame_id` 和时序信息。时间戳 `requested_ns`、`color_stamp_ns`、`depth_stamp_ns` 取自机器人时钟，`seconds` 仅为推理耗时。
+
+Python 客户端仍向 `127.0.0.1:8804` 发送 `POST /api/affordance`，请求体为 `{"object":"杯子"}`。HTTP 响应仍为 ZIP，客户端从同一包解码网页的 `overlay.jpg` 并还原点云。自定义 `--web-port` 时给调用端设置同值的 `AFFORDANCE_WEB_PORT`。
+
+### 停止服务
 
 ```bash
 bash scripts/infer_realman_on_robot_optimized.sh stop
@@ -41,11 +77,11 @@ bash scripts/infer_realman_on_robot_optimized.sh stop
 
 ## 离线图片调用
 
-使用本地模型处理单帧 RGB 或已对齐的 RGB-D。默认按 SAM 3、PartGLEE、Valen-4B 的顺序定位物体、分割部件、判断操作区域。调用时无需连接相机、ROS 2 或 8804 网页。
+离线入口 `infer()` 和 `Affordance.predict()` 仍返回字典。使用本地模型处理单帧 RGB 或已对齐的 RGB-D。默认按 SAM 3、PartGLEE、Valen-4B 的顺序定位物体、分割部件、判断操作区域。调用时无需连接相机、ROS 2 或 8804 网页。
 
 ### 单次调用
 
-从项目根目录运行，或将项目根目录加入外部程序的 `PYTHONPATH`。调用方需安装 NumPy 和 Pillow。推理使用项目既有的两个 Conda 环境和本地模型权重，安装方法见[部署说明](../doc/setup.md)。
+从项目根目录运行，或将项目根目录加入外部程序的 `PYTHONPATH`。调用方需安装 NumPy 和 Pillow。推理使用项目既有的两个 Conda 环境和本地模型权重，安装方法见[部署说明](https://github.com/jinchengli2022/KeyProject_Affordance/blob/server/doc/setup.md)。
 
 ```bash
 export PYTHONPATH="/home/ljc/code/KeyProjcet_Affordance${PYTHONPATH:+:$PYTHONPATH}"
@@ -66,7 +102,7 @@ print(result["mask"].sum(), result["timing"])
 
 ## 选择前景模型
 
-默认使用 SAM 3。在机器人上对瓶子、杯子等已验证场景可以试用 YOLOE-11L。两种模式复用相同的部件和功能判断流程。模型文件与复测条件见[部署说明](../doc/setup.md#yoloe-前景与冰箱门直出)。
+默认使用 SAM 3。在机器人上对瓶子、杯子等已验证场景可以试用 YOLOE-11L。两种模式复用相同的部件和功能判断流程。模型文件与复测条件见[部署说明](https://github.com/jinchengli2022/KeyProject_Affordance/blob/server/doc/setup.md#yoloe-前景与冰箱门直出)。
 
 ```python
 from API import Affordance
@@ -81,7 +117,7 @@ with Affordance(profile="orin", foreground="yoloe") as model:
 
 ## 在机器人上复用 Orin 加速配置
 
-在机器人项目根目录启动 Python，使用 `Affordance(profile="orin")` 保持模型常驻。间歇调用可额外传入 `keep_warm=True`，代价是增加待机功耗。Python API 默认使用 `standard`。两种配置的输入分辨率、提示词和部件分配有差异，详见[部署说明](../doc/setup.md#orin-推理速度与配置切换)。
+在机器人项目根目录启动 Python，使用 `Affordance(profile="orin")` 保持模型常驻。间歇调用可额外传入 `keep_warm=True`，代价是增加待机功耗。Python API 默认使用 `standard`。两种配置的输入分辨率、提示词和部件分配有差异，详见[部署说明](https://github.com/jinchengli2022/KeyProject_Affordance/blob/server/doc/setup.md#orin-推理速度与配置切换)。
 
 ```bash
 (

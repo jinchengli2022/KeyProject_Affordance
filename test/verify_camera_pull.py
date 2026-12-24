@@ -1,6 +1,7 @@
 """Check local pull scheduling with the HTTP handlers, synthetic RGB-D and no GPU."""
 from concurrent.futures import ThreadPoolExecutor
 import gzip
+import io
 import json
 import os
 from pathlib import Path
@@ -13,7 +14,7 @@ from urllib.request import urlopen
 import numpy as np
 from PIL import Image
 
-from API import get_affordance
+from API import get_affordance, get_affordance_details
 from affordance_jev.realtime.server import encode_image, make_server
 from verify_object_api import Backend
 from verify_web_history import runtime
@@ -79,9 +80,18 @@ def verify(folder):
             for _ in range(4):
                 assert camera()["state"] == "standby"
             assert not calls
-            reply = get_affordance("牛奶瓶")
-            assert calls == [(True, reply["requested_ns"])]
-            assert reply["depth"][0, 0] == 1260 and reply["sequence"] == 1
+            rgb, points = get_affordance(object="牛奶瓶")
+            assert len(calls) == 1 and calls[0][0] and camera()["sequence"] == 1
+            assert rgb.shape == (32, 48, 3) and rgb.dtype == np.uint8
+            assert points.shape == (1, 6) and points.dtype == np.float32
+            np.testing.assert_allclose(points[0, :3], [0, 0, 1.26])
+            entry = app.history.entries("recent", 0)["items"][0]
+
+            def pixels(name):
+                return np.asarray(Image.open(io.BytesIO(app.history.read(entry["key"], name))))
+
+            np.testing.assert_array_equal(rgb, pixels("overlay.jpg"))
+            np.testing.assert_array_equal(points[0, 3:], pixels("input.jpg")[0, 0])
             assert read("/api/live.jpg").startswith(b"\xff\xd8") and not camera()["has_depth"]
             assert len(gzip.decompress(read("/api/live/cloud.bin"))) > 48 * 32 * 2
             assert camera()["has_depth"] and [v[0] for v in calls] == [True, False, True]
@@ -90,7 +100,7 @@ def verify(folder):
             assert len(calls) == 4 and app.result(app.latest_id)["frame"].sequence == 4
             app.camera.gate.clear()
             with ThreadPoolExecutor(3) as pool:
-                api = pool.submit(get_affordance, "杯子")
+                api = pool.submit(get_affordance_details, "杯子")
                 wait_for(lambda: app.awaiting_frame)
                 previews = [pool.submit(read, "/api/live.jpg") for _ in range(2)]
                 wait_for(lambda: len(app.live_waiters) == 2)

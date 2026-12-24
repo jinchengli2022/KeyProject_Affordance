@@ -23,9 +23,10 @@ def _read_image(value):
 
 
 def _points(mask, depth, intrinsics, depth_scale):
-    k = np.asarray(intrinsics, dtype=np.float32).reshape(3, 3)
+    # WebGL/PLY project with JS numbers and round once to float32 at the end.
+    k = np.asarray(intrinsics, dtype=np.float64).reshape(3, 3)
     v, u = np.nonzero(mask & np.isfinite(depth) & (depth > 0))
-    z = depth[v, u].astype(np.float32) * depth_scale
+    z = depth[v, u].astype(np.float64) * depth_scale
     x = (u - k[0, 2]) * z / k[0, 0]
     y = (v - k[1, 2]) * z / k[1, 1]
     return np.column_stack((x, y, z)).astype(np.float32)

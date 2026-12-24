@@ -10,7 +10,7 @@ from unittest.mock import patch
 import numpy as np
 from PIL import Image
 
-from API import get_affordance
+from API import get_affordance_details
 from affordance_jev.realtime.server import make_server, encode_image
 from verify_web_history import runtime
 
@@ -66,7 +66,7 @@ def verify(folder):
         app.start()
         try:
             with ThreadPoolExecutor(3) as pool:
-                results = list(pool.map(get_affordance, ("冰箱", "杯子", "牛奶瓶")))
+                results = list(pool.map(get_affordance_details, ("冰箱", "杯子", "牛奶瓶")))
             assert app.backend.events.count("load") == 1
             assert app.settings == original and not app.latest_id
             assert len(app.history.entries("recent", 1)["items"]) == 3
@@ -83,9 +83,9 @@ def verify(folder):
                 np.testing.assert_allclose(r["xyz"], [[0, 0, (1000 + seq) * .001]], rtol=1e-6)
             assert results[0]["result_mode"] == "sam3_direct"
             np.testing.assert_array_equal(results[0]["instance_masks"][0], results[0]["mask"])
-            assert get_affordance(object="milk bottle")["object"] == "bottle"
+            assert get_affordance_details(object="milk bottle")["object"] == "bottle"
             try:
-                get_affordance("unknown")
+                get_affordance_details("unknown")
             except ValueError as exc:
                 assert "object" in str(exc)
             else:
@@ -96,7 +96,7 @@ def verify(folder):
             web = app.result(app.latest_id)
             assert web["info"]["trigger"] == "web" and web["frame"].sequence % 3 == 2
             assert web["frame"].metadata["depth_stamp_ns"] >= web["info"]["requested_ns"]
-            result = get_affordance("牛奶瓶")
+            result = get_affordance_details("牛奶瓶")
             assert app.web_frame is web["frame"] and app.status()["input"]["sequence"] == web["frame"].sequence
             recent = app.history.entries("recent", 0)["items"]
             assert [it["trigger"] for it in recent] == ["api", "web"] + ["api"] * 4
