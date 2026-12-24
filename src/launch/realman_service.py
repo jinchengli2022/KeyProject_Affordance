@@ -43,21 +43,20 @@ def status(state, env):
     elif camera.get("timeout"):
         source = "RGB-D 配对超时" if camera["timeout"] == "rgbd" else "RGB 取帧超时"
     print(f'模型 {model["foreground"]} · {message} | 相机 {camera["error"] or source}')
-    print("网页自动推理中" if info["running"] else "按需推理")
+    print("按需推理")
     return 0 if model["state"] == "ready" and (standby or camera["connected"]) else 1
 
 
 def main(profile, args):
     parser = argparse.ArgumentParser(description="RealMan 常驻推理服务。启动参数可接在 start 后。")
     parser.add_argument("command", choices=("start", "status", "stop"), nargs="?", default="start")
-    parser.add_argument("--auto", action="store_true", help="启动后同时开启网页自动推理")
     launch = ["/usr/bin/bash", str(PROJECT / "src/launch/realman_env.sh"), profile]
     if args == ["start", "--help"]:
         os.execv(launch[0], [*launch, "--help"])
     if not args or args[0].startswith("-"):
         args = ["start", *args]
     options, extra = parser.parse_known_args(args)
-    if options.command != "start" and (extra or options.auto):
+    if options.command != "start" and extra:
         parser.error("status 和 stop 无需启动参数")
     if "--dry-run" in extra:
         os.execv(launch[0], [*launch, *extra])
@@ -80,8 +79,6 @@ def main(profile, args):
         print("推理服务已停止。")
         return 3 if options.command == "status" else 0
 
-    if not options.auto:
-        extra.append("--paused")
     # Check paths and options before detaching so input errors stay in the terminal.
     config = json.loads(subprocess.check_output([*launch, *extra, "--dry-run"]))
     port = config["url"].rsplit(":", 1)[1]

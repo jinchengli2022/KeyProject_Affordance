@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>实时功能区域</title>
+  <title>功能区域识别</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
   <header class="topbar">
-    <div><span class="eyebrow">AFFORDANCEJEV / LIVE</span><h1>实时物体与功能区域识别</h1></div>
+    <div><span class="eyebrow">AFFORDANCEJEV</span><h1>物体与功能区域识别</h1></div>
     <div class="top-tools">
       <div class="connection"><span id="model-dot" class="dot"></span><span id="model-status">等待服务状态</span></div>
       <div class="controls">
@@ -28,7 +28,7 @@
       </section>
       <section id="query-section">
         <span class="eyebrow">查询设置</span><h2>物体与操作</h2>
-        <p class="hint">填好后点击“单次推理”直接识别，或点击“应用设置”更新自动推理任务。</p>
+        <p class="hint">点击“单次推理”获取新图像，先显示输入，再显示识别结果。</p>
         <div class="object-heading">
           <label for="object">目标物体名称</label>
           <button id="fridge-door-preset" class="secondary" value="refrigerator door" title="填入 refrigerator door 并应用物体直出" disabled>冰箱门直出</button>
@@ -51,29 +51,22 @@
     <div class="workspace">
       <div class="actionbar">
         <div><span class="eyebrow">当前已应用的任务</span><h2 id="task-title">等待配置</h2><p id="task-status" aria-live="polite">正在连接相机并加载模型…</p></div>
-        <div class="controls"><button id="once" class="primary" disabled>单次推理</button><button id="run" class="secondary" disabled>开始自动推理</button></div>
+        <div class="controls"><button id="once" class="primary" disabled>单次推理</button></div>
       </div>
       <div class="recording-controls">
         <label class="record-toggle"><input id="record" type="checkbox" disabled>另存查询文件</label>
-        <span id="record-status">手动和 API 查询会进入历史，自动推理仅实时显示。</span>
-      </div>
-      <div class="comparison-controls">
-        <div class="view-options" role="group" aria-label="画面对比方式">
-          <button data-compare="sync" class="active" aria-pressed="true">同帧对比</button>
-          <button data-compare="live" aria-pressed="false">实时预览</button>
-        </div>
-        <span id="compare-status" role="status">等待第一组推理结果</span>
+        <span id="record-status">网页手动和 API 查询均可在历史中查看。</span>
       </div>
       <div id="frame-error" class="error" role="alert" hidden></div>
       <div class="comparison">
         <section class="panel">
           <div class="panel-title"><h3 id="rgb-title">推理输入 RGB</h3><span id="live-frame">等待画面</span></div>
-          <div class="media"><img id="live" hidden alt="当前显示的 RGB 图像"><div id="live-placeholder" class="placeholder">等待同帧结果，可切换到实时预览</div></div>
-          <div class="panel-footer"><span id="rgb-note">与右侧结果使用同一帧</span><span id="jpeg-size">—</span></div>
+          <div class="media"><img id="live" hidden alt="当前显示的 RGB 图像"><div id="live-placeholder" class="placeholder">点击“单次推理”获取输入图像</div></div>
+          <div class="panel-footer"><span id="rgb-note">本次采集的原始图像</span><span id="jpeg-size">—</span></div>
         </section>
         <section class="panel">
           <div class="panel-title"><h3 id="result-title">功能区域结果</h3><span id="result-frame">尚无结果</span></div>
-          <div class="media"><img id="result" alt="当前推理帧的分割结果" hidden><div id="result-placeholder" class="placeholder">等待首次推理完成</div><span id="result-badge" class="result-badge" hidden>对应推理输入帧</span></div>
+          <div class="media"><img id="result" alt="当前推理帧的分割结果" hidden><div id="result-placeholder" class="placeholder">等待识别结果</div><span id="result-badge" class="result-badge" hidden>推理耗时</span></div>
           <div class="panel-footer"><div class="view-options" role="group" aria-label="结果视图">
             <button data-view="overlay_url" class="active">功能叠加</button><button data-view="foreground_url">前景</button><button data-view="mask_url">mask</button><button data-view="rgb_url">对应 RGB</button>
           </div><span class="legend"><i></i><span id="legend-action">功能</span></span></div>
@@ -92,10 +85,6 @@
       <details class="panel" id="cloud-panel" hidden open>
         <summary><strong>3D 点云</strong><span id="cloud-frame"></span></summary>
         <div class="cloud-toolbar">
-          <div class="view-options" role="group" aria-label="点云来源">
-            <button data-cloud="result" class="active" aria-pressed="true">跟随结果</button>
-            <button data-cloud="live" aria-pressed="false">实时点云</button>
-          </div>
           <label class="mode-toggle" id="cloud-filter">
             <input type="checkbox" role="switch" id="cloud-region-only" checked>
             <span id="cloud-filter-label">仅显示可供性区域</span>
@@ -120,13 +109,6 @@
           <span>拖动旋转 · 滚轮或双指缩放 · 右键拖动平移</span>
         </div>
       </details>
-      <div class="metrics">
-        <div><span>相机接收帧率</span><strong id="fps">—</strong></div>
-        <div><span>自动推理帧率</span><strong id="inference-fps">—</strong><small id="inference-count">自动推理未开启</small></div>
-        <div><span>结果显示帧率</span><strong id="display-fps">—</strong><small id="display-count">自动推理未开启</small></div>
-        <div><span>相机输入带宽</span><strong id="bandwidth">—</strong></div>
-        <div><span>结果首显延迟（估算）</span><strong id="first-paint">—</strong></div><div><span>结果帧距现在（估算）</span><strong id="result-age">—</strong></div>
-      </div>
       <div class="timings" aria-label="当前结果耗时">
         <span id="timing-frame">当前结果</span>
         <span>采集 <strong id="capture-time">—</strong></span>
@@ -134,8 +116,9 @@
         <span>结果编码 <strong id="preview-time">—</strong></span>
         <span>网络往返（估算） <strong id="network-time">—</strong></span>
         <span>浏览器显示 <strong id="browser-time">—</strong></span>
+        <span>结果首显 <strong id="first-paint">—</strong></span>
       </div>
-      <p class="hint" id="timing-note">采集从相机时间戳算到 RGB-D 打包。首显估计包含等待推理、传输、解码与绘制。显示帧率只统计本页已显示的新结果。</p>
+      <p class="hint" id="timing-note">采集从相机时间戳算到 RGB-D 打包。首显估计包含等待推理、传输、解码与绘制。</p>
       <div id="error" class="error" role="alert" hidden></div>
       <div class="result-toolbar">
         <p id="result-description">输入 RGB、物体名称和操作名称。</p>

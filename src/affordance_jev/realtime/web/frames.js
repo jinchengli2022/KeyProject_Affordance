@@ -1,80 +1,43 @@
 'use strict';
 
-// One in-flight request group per display. While busy, status polling only
-// replaces the target; intermediate frames never enter a download queue.
+// Fetch the pinned input first. Neither a later API call nor a slow cloud
+// download can replace or delay this query's RGB.
 window.frameViewer = (() => {
   const el = id => document.getElementById(id);
   const text = (id, value) => { el(id).textContent = value; };
   const cloud = window.pointCloud;
-  const result = {}, live = {};
-  let state, epoch, view = 'overlay_url', paired = true;
   const ms = value => value == null ? '—' : Math.round(value) + ' ms';
-  const age = lane => performance.now() - lane.origin;
-  const seconds = value => (value / 1000).toFixed(2) + ' s';
   const nextPaint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  let state, view, displayed, inputReady = false;
+  const input = {}, output = {}, points = {};
 
-  function resetRequest(lane) {
-    if (lane.request && !lane.displayed) lane.key = null;
-    lane.request?.abort();
-    lane.request = null;
+  function cancel(lane) {
+    lane.controller?.abort();
+    lane.controller = null;
+    lane.done = false;
     lane.error = '';
   }
-  function hideRGB() {
+
+  function errors() {
+    const message = [input.error, output.error, points.error].filter(Boolean).join(' · ');
+    text('frame-error', message);
+    el('frame-error').hidden = !message;
+  }
+
+  function reset() {
+    for (const lane of [input, output, points]) cancel(lane);
+    inputReady = displayed = false;
     el('live').hidden = true;
     el('live-placeholder').hidden = false;
     text('live-frame', '等待画面');
     text('jpeg-size', '—');
-    live.sequence = null;
-  }
-  function reset() {
-    resetRequest(result);
-    resetRequest(live);
-    result.key = result.id = result.sequence = result.displayed = null;
-    hideRGB();
-    for (const id of ['capture-time','inference-time','preview-time','network-time','browser-time','first-paint','result-age']) {
+    text('timing-frame', '当前结果');
+    for (const id of ['capture-time','inference-time','preview-time','network-time','browser-time','first-paint']) {
       text(id, '—');
     }
-    text('timing-frame', '当前结果');
-    cloud.clear('等待同帧点云…');
+    cloud.clear('等待推理结果…');
     cloud.reset();
-  }
-
-  function setMode(sync) {
-    if (paired === sync) return;
-    paired = sync;
-    if (paired) cloud.select('result');
-    resetRequest(live);
-    resetRequest(result);
-    hideRGB();
-    result.key = null;
-    for (const b of document.querySelectorAll('[data-compare]')) {
-      const active = (b.dataset.compare === 'sync') === paired;
-      b.classList.toggle('active', active);
-      b.setAttribute('aria-pressed', active);
-    }
-    text('rgb-title', paired ? '推理输入 RGB' : '实时 RGB');
-    text('rgb-note', paired ? '与右侧结果使用同一帧' : '按需获取最新帧');
-    text('live-placeholder', paired ? '等待同帧结果，可切换到实时预览' : '等待最新 RGB…');
-    el('compare-status').classList.toggle('independent', !paired);
-    refresh();
-  }
-  for (const b of document.querySelectorAll('[data-compare]')) b.onclick = () => setMode(b.dataset.compare === 'sync');
-
-  function describe() {
-    if (!state) return;
-    const left = live.sequence, right = result.sequence;
-    if (paired) {
-      text('compare-status', left && left === right ? '同帧显示 · #' + right : '等待同帧结果');
-    } else {
-      const gap = left && right ? ' · 左侧' + (left === right ? '与结果同帧' :
-        (left > right ? '领先 ' : '落后 ') + Math.abs(left - right) + ' 帧') : '';
-      text('compare-status', '左右独立更新' + gap);
-      if (left) text('rgb-note', '实时帧距现在约 ' + seconds(age(live)));
-    }
-    if (result.sequence) text('result-age', seconds(age(result)));
-    const errors = [result.error, live.error].filter(Boolean);
-    text('frame-error', errors.join(' · '));
-    el('frame-error').hidden = !errors.length;
+    errors();
   }
 
   async function read(url, signal, session, expected) {
@@ -113,131 +76,89 @@ window.frameViewer = (() => {
     } finally { URL.revokeObjectURL(url); }
   }
 
-  function presentRGB(img, sequence, bytes) {
-    el('live').replaceWith(img);
-    el('live-placeholder').hidden = true;
-    live.sequence = sequence;
-    text('live-frame', (paired ? '输入帧 #' : '实时帧 #') + sequence);
-    text('jpeg-size', Math.round(bytes / 1000) + ' KB');
-  }
-
-  async function load(lane, item, withCloud, key) {
+  async function load(lane, item, url) {
+    if (lane.controller || lane.done) return;
     const controller = new AbortController();
+    lane.controller = controller;
     const {signal} = controller;
-    const session = state.session, displayEpoch = epoch;
-    const timeout = setTimeout(() => controller.abort(), 15000);
-    lane.request = controller;
+    const timer = setTimeout(() => controller.abort(), 15000);
     try {
-      const fetchOnce = url => read(url, signal, session, item?.sequence);
-      const needRGB = !item || paired || view === 'rgb_url';
-      const preview = item && view !== 'rgb_url' ? fetchOnce(item[view]) : null;
-      // The cloud packet already contains the original RGB JPEG, depth,
-      // intrinsics and labels. Do not send the same JPEG a second time.
-      const after = '?after=' + (live.sequence || 0);
-      const url = item ? item.rgb_url : '/api/live.jpg' + after;
-      const cloudUrl = item ? item.cloud_url : '/api/live/cloud.bin' + after;
-      const frame = withCloud ? fetchOnce(cloudUrl) : needRGB ? fetchOnce(url) : null;
-      const [picture, input] = await Promise.all([preview, frame]);
-      if (signal.aborted || (!picture && !input)) return;
-      const timing = picture && (!input || picture.end > input.end) ? picture : input;
-      const seq = timing.sequence;
-      const points = withCloud ? await cloud.decode(input.data) : null;
-      if (points && points.info.sequence !== seq) throw new Error('点云与图像帧号不一致');
-      const rgb = points?.image || (input && new Blob([input.data], {type: input.type}));
-      const output = picture ? new Blob([picture.data], {type: picture.type}) : rgb;
-      const [left, right] = await Promise.all([
-        (!item || paired) && image(rgb, 'live', seq),
-        item && image(output, 'result', seq)
-      ]);
-      if (signal.aborted || document.hidden) return;
-
-      // No await between commits. A repaint can only see the complete group.
-      if (points) cloud.present(points);
-      if (left) presentRGB(left, seq, rgb.size);
-      if (right) {
-        el('result').replaceWith(right);
-        lane.key = key;
-        lane.sequence = seq;
-        window.frameViewer.onResult(item);
+      const seq = item.sequence;
+      const packet = await read(url, signal, state.session, seq);
+      if (lane === points) {
+        const decoded = await cloud.decode(packet.data);
+        if (signal.aborted) return;
+        if (decoded.info.sequence !== seq) throw new Error('点云与图像帧号不一致');
+        cloud.present(decoded);
+      } else {
+        const isInput = lane === input;
+        const id = isInput ? 'live' : 'result';
+        const blob = new Blob([packet.data], {type: packet.type});
+        const img = await image(blob, id, seq);
+        if (signal.aborted) return;
+        el(id).replaceWith(img);
+        if (isInput) {
+          el('live-placeholder').hidden = true;
+          text('live-frame', '输入帧 #' + seq);
+          text('jpeg-size', Math.round(blob.size / 1024) + ' KB');
+          text('timing-frame', '第 ' + seq + ' 帧');
+          text('capture-time', ms(packet.capture));
+          await nextPaint();
+          if (signal.aborted) return;
+          inputReady = true;
+        } else {
+          window.frameViewer.onResult(item);
+          text('inference-time', ms(item.seconds * 1000));
+          text('preview-time', ms(item.preview_seconds * 1000));
+          if (!displayed) {
+            await nextPaint();
+            if (signal.aborted) return;
+            displayed = true;
+            text('network-time', ms(packet.network));
+            text('browser-time', ms(performance.now() - packet.end));
+            text('first-paint', ms(performance.now() - packet.received + (packet.capture || 0)));
+          }
+        }
       }
+      lane.done = true;
       lane.error = '';
-      // Switching result views must not move the original first-paint marker.
-      if (item && item.id === lane.id && lane.displayed) return;
-      lane.origin = timing.received - (timing.capture || 0);
-      if (item) {
-        lane.id = item.id;
-        lane.displayed = null;
-        text('timing-frame', '结果 #' + seq);
-        text('capture-time', ms(timing.capture));
-        text('inference-time', ms(item.seconds * 1000));
-        text('preview-time', ms(item.preview_seconds * 1000));
-        text('network-time', ms(timing.network));
-        text('browser-time', '—');
-        text('first-paint', '—');
-        text('timing-note', (timing.capture == null ? '未提供采集时间，帧龄从服务收到图像起算。' :
-          '采集从相机时间戳算到 RGB-D 打包。') +
-          '首显估计含等待推理、传输、解码与绘制。网络往返按最后传完的请求估算。显示帧率只统计新结果。');
-      }
-      describe();
-      await nextPaint();
-      if (signal.aborted || !item) return;
-      lane.displayed = performance.now();
-      text('first-paint', seconds(age(lane)));
-      text('browser-time', ms(performance.now() - timing.end));
-      window.frameViewer.onPaint(item, displayEpoch);
-    } catch (error) {
-      if (lane.request === controller) {
-        lane.error = (signal.aborted ? '图像传输超时，正在重试' : error.message) +
-          (withCloud ? '。可折叠点云窗口，只加载图像。' : '');
-        controller.abort();
-        describe();
-      }
+    } catch (e) {
+      if (lane.controller === controller) lane.error = signal.aborted ? '图像读取超时，正在重试' : e.message;
     } finally {
-      clearTimeout(timeout);
-      if (lane.request === controller) {
-        lane.request = null;
-        if (!lane.error) refresh();
+      clearTimeout(timer);
+      if (lane.controller === controller) {
+        lane.controller = null;
+        errors();
+        if (lane.done) refresh();
       }
     }
   }
 
   function refresh() {
-    if (!state || document.hidden) return;
-    const {camera, result: item} = state;
-    if (!paired && !live.request && (camera.on_demand ||
-        (camera.connected && camera.sequence > (live.sequence || 0)))) {
-      void load(live, null, cloud.wants('live'));
+    if (!state?.input || document.hidden) return;
+    const item = state.result;
+    if (!inputReady) {
+      void load(input, state.input, state.input.rgb_url);
+      return;
     }
-    if (!result.request && item) {
-      const withCloud = !!item.cloud_url && cloud.wants('result');
-      const key = [item.id, view, paired, withCloud].join('/');
-      if (result.key !== key) void load(result, item, withCloud, key);
-    }
-    describe();
+    if (!item || item.sequence !== state.input.sequence) return;
+    void load(output, item, item[view]);
+    if (item.cloud_url && cloud.wants()) void load(points, item, item.cloud_url);
   }
 
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) {
-      resetRequest(live);
-      resetRequest(result);
-    } else refresh();
-  });
+  document.addEventListener('visibilitychange', refresh);
   return {
-    update(data, nextView, displayEpoch) {
-      if (!state || state.session !== data.session || state.revision !== data.revision || (state.result && !data.result)) reset();
+    update(data, nextView) {
+      if (!state || data.session !== state.session || data.revision !== state.revision ||
+          data.input?.sequence !== state.input?.sequence) reset();
+      if (view !== nextView) cancel(output);
       state = data;
-      epoch = displayEpoch;
-      el('cloud-panel').hidden = data.camera.source !== 'realman-head-rgbd';
-      if (nextView !== view) resetRequest(result);
       view = nextView;
+      el('cloud-panel').hidden = data.camera.source !== 'realman-head-rgbd';
       refresh();
     },
-    cloudChanged(source) {
-      resetRequest(live);
-      resetRequest(result);
-      if (source === 'live' && paired) setMode(false);
-      if (cloud.wants('live')) hideRGB();
-      result.key = null;
+    cloudChanged() {
+      cancel(points);
       refresh();
     }
   };

@@ -24,7 +24,6 @@ from .snapshot import object_settings, snapshot_packet
 
 WEB = Path(__file__).with_name("web")
 STALE_SECONDS = 3
-INFERENCE_FPS_WINDOW = 10
 
 
 def encode_image(image, fmt="JPEG"):
@@ -85,8 +84,7 @@ class Runtime:
         self.frame = None
         self.awaiting_frame = []
         self.live_waiters = {}
-        self.auto_waiting = False
-        self.auto_frame = None
+        self.web_frame = None
         self.capture_kind = None
         self.capture_timeout = None
         self.snapshots = deque()
@@ -97,11 +95,7 @@ class Runtime:
         self.timed_count = 0
         self.total_inference_seconds = 0.0
         self.latest_inference = None
-        self.running, self.once, self.busy = not args.paused, False, None
-        self.auto_epoch = 0
-        self.auto_started = None
-        self.auto_completions = deque()
-        self.auto_completed = 0
+        self.busy = None
         self.results, self.latest_id = OrderedDict(), None
         self.backend = None
         self.threads = []
@@ -133,15 +127,13 @@ class Runtime:
                 if not needs_depth or depth_png is not None:
                     waiter.set_result(self.frame)
                     del self.live_waiters[waiter]
-            if self.auto_waiting and depth_png is not None:
-                self.auto_frame, self.auto_waiting = self.frame, False
             # Pin the first matching pair in the capture thread. A burst of frames must
             # not replace it while the HTTP thread is waiting to run.
             if self.awaiting_frame and depth_png is not None:
                 stamp = min(metadata["color_stamp_ns"], metadata["depth_stamp_ns"])
                 for query in self.awaiting_frame.copy():
                     if stamp >= query.requested_ns:
-                        self.snapshots.append((self.frame, query))
+                        self.enqueue(self.frame, query)
                         self.awaiting_frame.remove(query)
             self.traffic.append((now, size))
             while self.traffic and now - self.traffic[0][0] > 5:
@@ -166,10 +158,10 @@ class Runtime:
             with self.condition:
                 self.capture_kind = None
                 self.condition.wait_for(lambda: self.stop.is_set() or self.awaiting_frame
-                                        or self.auto_waiting or self.live_waiters)
+                                        or self.live_waiters)
                 if self.stop.is_set():
                     return
-                rgbd = bool(self.awaiting_frame or self.auto_waiting or any(self.live_waiters.values()))
+                rgbd = bool(self.awaiting_frame or any(self.live_waiters.values()))
                 self.capture_kind = "rgbd" if rgbd else "rgb"
                 # Reject delayed images before PNG encoding. receive() checks each
                 # individual query again if new callers arrived during this read.
@@ -229,9 +221,23 @@ class Runtime:
             query = self.request_frame("api", settings)
         return snapshot_packet(query.future.result(), query.requested_ns)
 
+    def enqueue(self, frame, query):
+        # Only web queries replace the input panel. A later API frame can
+        # arrive while this one is still waiting for the shared model.
+        if query.trigger == "web" and query.revision == self.revision:
+            self.web_frame = frame
+        self.snapshots.append((frame, query))
+        self.condition.notify_all()
+
     def request_frame(self, trigger, settings):
         """Called under the condition lock. Capture before waiting for the shared GPU."""
         query = Query(trigger, deepcopy(settings), self.revision)
+        if trigger == "web" and not getattr(self.args, "realman_local", False):
+            if not self.frame or (not self.args.source_image and
+                                  time.monotonic() - self.frame.received >= STALE_SECONDS):
+                raise RuntimeError("尚未收到可用输入帧")
+            self.enqueue(self.frame, query)
+            return query
         self.awaiting_frame.append(query)
         self.condition.notify_all()
         self.condition.wait_for(lambda: query not in self.awaiting_frame
@@ -251,35 +257,14 @@ class Runtime:
             with self.condition:
                 self.model_state, self.model_message = "ready", "模型已就绪"
             self.log("模型已就绪；首次推理包含 CUDA 内核预热。")
-            last_token = None
             while not self.stop.is_set():
                 with self.condition:
-                    if self.snapshots:
-                        frame, query = self.snapshots.popleft()
-                        settings, revision = query.settings, query.revision
-                        auto_epoch = None
-                    else:
-                        frame, query = self.frame, None
-                        if self.on_demand:
-                            frame = self.auto_frame
-                            if self.running and not self.auto_waiting and (
-                                    not frame or time.monotonic() - frame.received >= STALE_SECONDS):
-                                self.auto_waiting = True
-                                self.condition.notify_all()
-                        token = (frame.sequence, self.revision) if frame else None
-                        fresh = frame and (self.args.source_image or time.monotonic() - frame.received < STALE_SECONDS)
-                        if (not fresh or self.camera_error or not (self.running or self.once)
-                                or (token == last_token and not self.once)):
-                            self.condition.wait(timeout=0.2)
-                            continue
-                        settings, revision = deepcopy(self.settings), self.revision
-                        auto_epoch = self.auto_epoch if self.running else None
-                        if self.running and self.auto_started is None:
-                            self.auto_started = time.monotonic()
-                        self.once, last_token = False, token
-                        self.auto_frame = None
-                    trigger = query.trigger if query else ("auto" if auto_epoch is not None else "web")
-                    record_this = self.recording and trigger != "auto"
+                    self.condition.wait_for(lambda: self.snapshots or self.stop.is_set())
+                    if self.stop.is_set():
+                        break
+                    frame, query = self.snapshots.popleft()
+                    settings, revision, trigger = query.settings, query.revision, query.trigger
+                    record_this = self.recording
                     self.inference_count += 1
                     inference_id = self.inference_count
                     self.busy = {"trigger": trigger, "sequence": frame.sequence, "object": settings["object"],
@@ -306,35 +291,25 @@ class Runtime:
                         }
                     if record_this:
                         self.record_prediction(frame, image, prediction, revision, inference_id, trigger)
-                    item = self.publish(frame, image, prediction, revision, auto_epoch, infer_start, query=query)
+                    item = self.publish(frame, image, prediction, revision, infer_start, query=query)
                     if failure:
                         raise failure
-                    if query:
-                        query.future.set_result(item)
-                    if trigger != "auto":
-                        origin = "API" if trigger == "api" else "网页手动"
-                        task = (f"{self.foreground_name} 物体直出 · {settings['object']}" if settings["direct_object"]
-                                else f"{settings['object']} / {settings['action']}")
-                        self.log(f"{origin} · 帧 {frame.sequence} · {task} · "
-                                 f"{prediction['seconds']:.3f}s · {int(prediction['mask'].sum())} px")
+                    query.future.set_result(item)
+                    origin = "API" if trigger == "api" else "网页手动"
+                    task = (f"{self.foreground_name} 物体直出 · {settings['object']}" if settings["direct_object"]
+                            else f"{settings['object']} / {settings['action']}")
+                    self.log(f"{origin} · 帧 {frame.sequence} · {task} · "
+                             f"{prediction['seconds']:.3f}s · {int(prediction['mask'].sum())} px")
                 except Exception as exc:
-                    if query and not query.future.done():
+                    if not query.future.done():
                         query.future.set_exception(exc)
                     if self.stop.is_set():
                         break
-                    if trigger == "auto":
-                        with self.condition:
-                            self.running = False
-                            self.reset_auto_stats()
                     self.log(f"{trigger} 推理失败 · {exc}")
                 finally:
                     with self.condition:
                         self.busy = None
                         self.condition.notify_all()
-                if auto_epoch is not None and self.args.infer_interval:
-                    with self.condition:
-                        self.condition.wait_for(lambda: self.stop.is_set() or self.snapshots,
-                                                timeout=self.args.infer_interval)
         except Exception as exc:
             if not self.stop.is_set():
                 with self.condition:
@@ -369,22 +344,20 @@ class Runtime:
             item["foreground"] = overlay(image, foreground, [40, 150, 245])
         return item
 
-    def publish(self, frame, image, prediction, revision, auto_epoch=None, infer_start=0, *, query=None):
+    def publish(self, frame, image, prediction, revision, infer_start=0, *, query=None):
         tick = time.monotonic()
         item = self.prepare_result(frame, image, prediction)
         mask = prediction["mask"]
         function_color = self.config.get("visualization", {}).get("function_color_rgb", [255, 60, 40])
         preview_seconds = time.monotonic() - tick
         with self.condition:
-            trigger = query.trigger if query else ("auto" if auto_epoch is not None else "web")
+            trigger = query.trigger if query else "web"
             # Count each completed prediction once, even when clients skip frames or reload.
             if prediction["error"] is None:
                 self.timed_count += 1
                 self.total_inference_seconds += prediction["seconds"]
                 self.latest_inference = {"seconds": prediction["seconds"], "sequence": frame.sequence,
                                          "trigger": trigger}
-            if trigger == "auto" and (revision != self.revision or self.stop.is_set()):
-                return
             self.completed += 1
             result_id = str(self.completed)
             item["info"] = {
@@ -423,19 +396,11 @@ class Runtime:
             if query:
                 item["info"]["requested_ns"] = query.requested_ns
             if trigger != "api" and revision == self.revision:
+                self.web_frame = frame
                 self.results[result_id], self.latest_id = item, result_id
                 while len(self.results) > 8:
                     self.results.popitem(last=False)
-            if (prediction["error"] is None and self.running and auto_epoch == self.auto_epoch
-                    and self.auto_started is not None):
-                now = time.monotonic()
-                self.auto_completions.append(now)
-                while self.auto_completions[0] <= now - INFERENCE_FPS_WINDOW:
-                    self.auto_completions.popleft()
-                self.auto_completed += 1
             self.condition.notify_all()
-        if trigger == "auto":
-            return item
         # History uses the same encoded images, outside the live camera/status lock.
         try:
             key = f"{self.session}-{result_id}"
@@ -447,13 +412,6 @@ class Runtime:
             self.log(self.history.error)
         return item
 
-    def reset_auto_stats(self):
-        """Called under the condition lock; invalidate in-flight work from an earlier run."""
-        self.auto_epoch += 1
-        self.auto_started = None
-        self.auto_completions.clear()
-        self.auto_completed = 0
-
     def control(self, command):
         if not isinstance(command, dict) or set(command) - {"settings", "mode", "recording"}:
             raise ValueError("控制参数只能为 settings / mode / recording")
@@ -461,8 +419,8 @@ class Runtime:
             raise ValueError("recording 必须为 true 或 false")
         updated = validate_settings(command["settings"]) if "settings" in command else None
         mode = command.get("mode")
-        if mode not in (None, "run", "pause", "once"):
-            raise ValueError("mode 必须是 run / pause / once")
+        if mode not in (None, "once"):
+            raise ValueError("仅支持单次推理 mode=once")
         events = []
         with self.condition:
             if "recording" in command:
@@ -470,24 +428,17 @@ class Runtime:
                 events.append("开启查询归档" if self.recording else "关闭查询归档")
                 if self.recording:
                     self.record_error = None
-            if updated is not None and updated != self.settings:
-                self.settings = updated
+            changed = updated is not None and updated != self.settings
+            if changed or mode == "once":
                 self.revision += 1
-                self.latest_id = None
-                self.reset_auto_stats()
+                self.latest_id = self.web_frame = None
+            if changed:
+                self.settings = updated
                 task = "物体直出" if updated["direct_object"] else updated["action"]
                 events.append(f"应用查询 · {updated['object']} / {task}")
-            if mode is not None:
-                if self.running != (mode == "run"):
-                    self.reset_auto_stats()
-                self.running = mode == "run"
-                if not self.running:
-                    self.auto_frame, self.auto_waiting = None, False
-                local_once = mode == "once" and getattr(self.args, "realman_local", False)
-                self.once = mode == "once" and not local_once
-                if local_once:
-                    self.request_frame("web", self.settings)
-                events.append({"run": "开始自动推理", "pause": "暂停自动推理", "once": "请求单次推理"}[mode])
+            if mode == "once":
+                self.request_frame("web", self.settings)
+                events.append("请求单次推理")
             self.condition.notify_all()
         if events:
             self.log(" · ".join(events))
@@ -508,14 +459,9 @@ class Runtime:
             busy = dict(self.busy) if self.busy else None
             if busy:
                 busy["elapsed_seconds"] = now - busy.pop("started")
-            # Count published automatic results over wall time, including capture waits,
-            # inference intervals and preview encoding; model loading and manual steps
-            # are excluded. A stalled stream decays to zero within the window.
-            elapsed = now - self.auto_started if self.auto_started is not None else 0.0
-            span_auto = min(INFERENCE_FPS_WINDOW, elapsed)
-            while self.auto_completions and self.auto_completions[0] <= now - INFERENCE_FPS_WINDOW:
-                self.auto_completions.popleft()
-            auto_fps = len(self.auto_completions) / span_auto if self.running and span_auto > 0 else 0.0
+            frame = self.web_frame
+            web_input = {"sequence": frame.sequence,
+                         "rgb_url": f"/api/input/{self.revision}/{frame.sequence}.jpg"} if frame else None
             return {
                 "session": self.session,
                 "camera": {"connected": bool(connected), "error": self.camera_error,
@@ -538,11 +484,10 @@ class Runtime:
                     "average_seconds": self.total_inference_seconds / self.timed_count if self.timed_count else None,
                     "latest": self.latest_inference,
                 },
-                "auto_inference": {"fps": auto_fps, "completed": self.auto_completed,
-                                   "window_seconds": INFERENCE_FPS_WINDOW, "elapsed_seconds": elapsed},
+                "input": web_input,
                 "settings": deepcopy(self.settings), "revision": self.revision,
-                "running": self.running, "busy": busy,
-                "pending_once": (self.once or any(q.trigger == "web" for q in self.awaiting_frame)
+                "busy": busy,
+                "pending_once": (any(q.trigger == "web" for q in self.awaiting_frame)
                                  or any(q.trigger == "web" for _, q in self.snapshots)),
                 "completed": self.completed, "result": result,
                 "history_error": self.history.error, "history_key": self.history_key,
@@ -631,9 +576,8 @@ class Runtime:
             # Do not turn a disk failure into a fake model result or silently drop frames.
             with self.condition:
                 self.record_error = f"记录失败：{type(exc).__name__}: {exc}"
-                self.recording = self.running = self.once = False
-                self.reset_auto_stats()
-            self.log(self.record_error + "；已暂停自动推理，请处理后重新开启。")
+                self.recording = False
+            self.log(self.record_error + "；已关闭另存查询文件，请检查目录。")
 
     def close(self):
         self.stop.set()
@@ -735,6 +679,13 @@ def make_server(runtime):
                 elif path == "/api/defaults":
                     self.send({**runtime.defaults, "supports_direct_object": True,
                                "foreground_selector": runtime.config.get("foreground_selector", {})})
+                elif path.startswith("/api/input/"):
+                    with runtime.condition:
+                        frame, revision = runtime.web_frame, runtime.revision
+                    if frame and path == f"/api/input/{revision}/{frame.sequence}.jpg":
+                        self.send(frame.jpeg, "image/jpeg", frame=frame)
+                    else:
+                        self.send({"error": "该次输入已切换"}, status=404)
                 elif path in ("/api/live.jpg", "/api/live/cloud.bin"):
                     after = parse_qs(urlsplit(self.path).query).get("after", [None])[0]
                     frame = runtime.live_frame(path.endswith(".bin"))

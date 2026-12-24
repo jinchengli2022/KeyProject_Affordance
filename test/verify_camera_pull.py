@@ -54,7 +54,6 @@ def verify(folder):
     app = runtime(folder)
     app.args.source_image = None
     app.args.realman_local = True
-    app.args.infer_interval = 0
     app.source = "realman-head-rgbd"
     app.camera = Camera()
     server = make_server(app)
@@ -98,12 +97,14 @@ def verify(folder):
                 app.camera.gate.set()
                 assert api.result()["sequence"] == 5 and all(p.result() for p in previews)
                 assert len(calls) == 5
-            app.control({"mode": "run"})
-            wait_for(lambda: app.auto_completed >= 3)
-            app.control({"mode": "pause"})
-            wait_for(lambda: not app.busy and not app.capture_kind)
+            for mode in ("run", "pause"):
+                try:
+                    app.control({"mode": mode})
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError("Unexpected automatic control")
             n = len(calls)
-            assert all(rgbd for rgbd, _ in calls[5:])
             assert len(app.history.entries("recent", 0)["items"]) == 3
             time.sleep(.3)
             assert len(calls) == n
@@ -114,7 +115,7 @@ def verify(folder):
                 assert camera()["state"] == "timeout"
             app.camera.gate.set()
             assert read("/api/live.jpg") and camera()["state"] == "online"
-            print("状态轮询零取帧、单次新帧、预览免深度、并发共享、自动暂停及超时恢复通过")
+            print("状态轮询零取帧、单次新帧、预览免深度、并发共享、拒绝自动控制及超时恢复通过")
         finally:
             server.shutdown()
             server.server_close()

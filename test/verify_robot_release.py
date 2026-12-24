@@ -33,7 +33,7 @@ def check_frame(image):
 
 def check_live(script, port):
     def read(path):
-        with urlopen(f"http://127.0.0.1:{port}{path}", timeout=5) as response:
+        with urlopen(f"http://127.0.0.1:{port}{path}", timeout=14) as response:
             return response.read()
 
     assert subprocess.run(["bash", script, "status"]).returncode == 3
@@ -59,6 +59,8 @@ def check_live(script, port):
                 html = read("/")
                 assert b'average-inference-time' in html and b'latest-inference-time' in html
                 assert b'timeline.js' not in html and read("/frames.js")
+                assert b'data-compare' not in html and b'id="run"' not in html
+                assert b'data-cloud=' not in html and b'id="inference-time"' in html
                 assert read("/api/live.jpg").startswith(b"\xff\xd8")
                 preview = json.loads(read("/api/status"))["camera"]
                 assert preview["sequence"] == 1 and not preview["has_depth"]
@@ -66,8 +68,12 @@ def check_live(script, port):
                 cloud = json.loads(read("/api/status"))["camera"]
                 assert cloud["sequence"] == 2 and cloud["has_depth"]
                 with urlopen(Request(f"http://127.0.0.1:{port}/api/control", data=b'{"mode":"once"}',
-                                     headers={"Content-Type": "application/json"}), timeout=5) as response:
-                    response.read()
+                                     headers={"Content-Type": "application/json"}), timeout=14) as response:
+                    initial = json.load(response)
+                assert initial["input"]["sequence"] == 3
+                pinned = read(initial["input"]["rgb_url"])
+                assert pinned.startswith(b"\xff\xd8")
+                print("输入帧", initial["input"]["sequence"], "提前显示", initial["result"] is None)
                 requested = True
                 continue
             result = status["result"]
@@ -83,7 +89,7 @@ def check_live(script, port):
                 info = json.loads(packet[4:offset])
                 assert info["sequence"] == result["sequence"]
                 count = info["width"] * info["height"]
-                assert packet[offset+3*count:] == read(result["rgb_url"])
+                assert packet[offset+3*count:] == read(result["rgb_url"]) == pinned
                 assert sum(packet[offset+2*count:offset+3*count]) == result["mask_pixels"]
                 assert 0 <= result["inference_start_seconds"] <= result["latency_seconds"]
                 print("点云内嵌 RGB、标签及帧号一致", info["sequence"], flush=True)
@@ -107,11 +113,13 @@ def check_live(script, port):
                     assert r["xyz"].shape[1] == 3
                     current = json.loads(read("/api/status"))
                     assert current["session"] == status["session"]
+                    assert current["input"] == initial["input"] and current["result"]["id"] == result["id"]
                     assert current["inference_timing"]["latest"] == {
                         "trigger": "api", "sequence": r["sequence"], "seconds": r["seconds"]}
                     latest = json.loads(read("/api/history"))["items"][0]
                     assert latest["trigger"] == "api" and latest["sequence"] == r["sequence"]
                     print(name, r["sequence"], r["result_mode"], int(r["mask"].sum()), r["seconds"], flush=True)
+                assert r["sequence"] == 6
                 return
         raise TimeoutError((status.get("model"), status.get("camera")))
     finally:

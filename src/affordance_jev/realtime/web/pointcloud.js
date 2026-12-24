@@ -9,7 +9,7 @@ window.pointCloud = (() => {
   const dense = el('cloud-dense');
   const message = el('cloud-message'), download = el('cloud-ply');
   const rgb = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
-  let source = 'result', current, renderer;
+  let current, renderer;
   let yaw, pitch, zoom, panX, panY, sceneDepth;
   const pointers = new Map();
 
@@ -350,7 +350,7 @@ window.pointCloud = (() => {
     }
     if (filtered && visible.count) visible.bounds ??= regionBounds(visible);
     current.visible = visible;
-    el('cloud-frame').textContent = (info.palette.length ? '推理帧 #' : '实时帧 #') + info.sequence;
+    el('cloud-frame').textContent = '推理帧 #' + info.sequence;
     const stats = ['实测 ' + current.measured.count.toLocaleString() + ' 点'];
     if (filtered) {
       const {valid, pixels} = region;
@@ -402,7 +402,7 @@ window.pointCloud = (() => {
     }
     const link = document.createElement('a');
     link.href = URL.createObjectURL(new Blob([header, data], {type: 'application/octet-stream'}));
-    link.download = 'realman_' + source + '_' + info.sequence + '.ply';
+    link.download = 'realman_result_' + info.sequence + '.ply';
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   };
@@ -439,10 +439,8 @@ window.pointCloud = (() => {
   }).observe(canvas);
   el('cloud-reset').onclick = reset;
   function updateControls() {
-    const live = source === 'live';
-    el('cloud-filter').hidden = live;
-    el('cloud-preview').hidden = live || !regionOnly.checked;
-    color.hidden = live || regionOnly.checked;
+    el('cloud-preview').hidden = !regionOnly.checked;
+    color.hidden = regionOnly.checked;
   }
   regionOnly.onchange = dense.onchange = () => {
     updateControls();
@@ -450,30 +448,14 @@ window.pointCloud = (() => {
     if (current) display();
   };
   color.onchange = () => { if (current) display(); };
-  const choices = document.querySelectorAll('[data-cloud]');
-  function select(next) {
-    if (source === next) return;
-    source = next;
-    for (const b of choices) {
-      b.classList.toggle('active', b.dataset.cloud === source);
-      b.setAttribute('aria-pressed', b.dataset.cloud === source);
-    }
-    updateControls();
-    clear('读取点云…');
-    fitView();
-  }
-  for (const button of choices) button.onclick = () => {
-    select(button.dataset.cloud);
-    window.frameViewer.cloudChanged(source);
-  };
   panel.ontoggle = () => {
     clear('读取点云…');
     // <details open> can emit its initial toggle before frames.js has loaded.
-    window.frameViewer?.cloudChanged(source);
+    window.frameViewer?.cloudChanged();
   };
   return {
-    decode, select, clear, reset,
-    wants: kind => !panel.hidden && panel.open && source === kind,
+    decode, clear, reset,
+    wants: () => !panel.hidden && panel.open,
     present(cloud) {
       current = cloud;
       display();

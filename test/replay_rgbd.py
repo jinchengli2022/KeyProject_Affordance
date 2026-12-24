@@ -13,7 +13,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("recording", type=Path)
     opts, extra = parser.parse_known_args()
-    args, runtime = parse_args(["--profile", "orin", "--realman-local", "--paused",
+    args, runtime = parse_args(["--profile", "orin", "--realman-local",
                                 "--web-host", "127.0.0.1", "--web-port", "18814", *extra])
     frames = []
     for path in sorted(opts.recording.glob("*/rgb.jpg")):
@@ -36,6 +36,7 @@ def main():
     def stop(*_):
         raise KeyboardInterrupt
 
+    args.realman_local = False  # Saved ROS stamps predate the click. Pin the current replay frame.
     runtime.capture_loop = replay
     server = make_server(runtime)
     signal.signal(signal.SIGTERM, stop)

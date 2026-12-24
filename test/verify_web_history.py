@@ -11,7 +11,7 @@ import numpy as np
 from PIL import Image
 
 from affordance_jev.paths import realtime_paths
-from affordance_jev.realtime.history import LOG_LIMIT, PER_MODE
+from affordance_jev.realtime.history import LOG_LIMIT
 from affordance_jev.realtime.profiles import load_pipeline
 from affordance_jev.realtime.prompts import load_defaults
 from affordance_jev.realtime.server import Runtime, encode_image, make_server
@@ -19,7 +19,7 @@ from affordance_jev.realtime.server import Runtime, encode_image, make_server
 
 def runtime(folder):
     args = Namespace(**realtime_paths(), source_image=True, object="bottle", action="grasp",
-                     dry_run=False, paused=True, profile="orin", web_host="127.0.0.1", web_port=0,
+                     dry_run=False, profile="orin", web_host="127.0.0.1", web_port=0,
                      record_dir=folder / "records")
     args.output = folder / "runs"
     app = Runtime(args, load_pipeline(args.pipeline_config, args.profile), load_defaults(args.prompt_config))
@@ -27,7 +27,7 @@ def runtime(folder):
     return app
 
 
-def publish(app, name, auto=False, error=None, empty=False, record=False):
+def publish(app, name, error=None, empty=False, record=False):
     image = Image.new("RGB", (160, 90), "steelblue")
     mask = np.zeros((image.height, image.width), bool)
     if not empty and not error:
@@ -40,7 +40,7 @@ def publish(app, name, auto=False, error=None, empty=False, record=False):
                       function_decisions=[], forward_calls={}, requests={})
     if record:
         app.record_prediction(app.frame, image, prediction, app.revision, app.sequence)
-    app.publish(app.frame, image, prediction, app.revision, app.auto_epoch if auto else None)
+    app.publish(app.frame, image, prediction, app.revision)
 
 
 def verify(folder):
@@ -57,9 +57,6 @@ def verify(folder):
     stats = app.status()["inference_timing"]
     assert stats["count"] == 2 and stats["average_seconds"] == 0.123
     assert stats["latest"] == {"seconds": 0.123, "sequence": 2, "trigger": "web"}
-    for i in range(PER_MODE + 1):
-        publish(app, f"auto-{i}", auto=True)
-    assert app.result("1") is None
     for i in range(LOG_LIMIT + 1):
         app.history.log(str(i))
     app.close()
@@ -98,7 +95,7 @@ def verify(folder):
                 assert exc.code in (400, 404)
             else:
                 raise AssertionError(path)
-        print("跨会话查询、旧数据隔离、自动推理不保存、空掩膜、失败、日志与归档通过")
+        print("跨会话查询、旧数据隔离、空掩膜、失败、日志与归档通过")
     finally:
         server.shutdown()
         app.close()

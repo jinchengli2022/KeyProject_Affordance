@@ -57,7 +57,6 @@ def stream(app):
 def verify(folder):
     app = runtime(folder)
     app.args.realman_local = True
-    app.args.infer_interval = 0
     app.capture_loop = lambda: stream(app)
     server = make_server(app)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -69,7 +68,7 @@ def verify(folder):
             with ThreadPoolExecutor(3) as pool:
                 results = list(pool.map(get_affordance, ("冰箱", "杯子", "牛奶瓶")))
             assert app.backend.events.count("load") == 1
-            assert app.settings == original and not app.running and not app.once and not app.latest_id
+            assert app.settings == original and not app.latest_id
             assert len(app.history.entries("recent", 1)["items"]) == 3
             stats = app.status()["inference_timing"]
             assert stats["count"] == 3 and stats["latest"]["trigger"] == "api"
@@ -97,14 +96,8 @@ def verify(folder):
             web = app.result(app.latest_id)
             assert web["info"]["trigger"] == "web" and web["frame"].sequence % 3 == 2
             assert web["frame"].metadata["depth_stamp_ns"] >= web["info"]["requested_ns"]
-            app.control({"mode": "run"})
-            with app.condition:
-                assert app.condition.wait_for(lambda: app.auto_completed >= 2, timeout=3)
             result = get_affordance("牛奶瓶")
-            assert app.running
-            app.control({"mode": "pause"})
-            with app.condition:
-                assert app.condition.wait_for(lambda: not app.busy, timeout=3)
+            assert app.web_frame is web["frame"] and app.status()["input"]["sequence"] == web["frame"].sequence
             recent = app.history.entries("recent", 0)["items"]
             assert [it["trigger"] for it in recent] == ["api", "web"] + ["api"] * 4
             assert recent[0]["sequence"] == result["sequence"]
