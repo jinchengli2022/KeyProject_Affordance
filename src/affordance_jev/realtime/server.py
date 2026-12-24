@@ -1,5 +1,6 @@
 """Independent capture, inference and HTTP loops; bounded latest-frame/result buffers."""
 from collections import OrderedDict, deque
+from concurrent.futures import Future
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -19,6 +20,7 @@ from ..paths import PROJECT
 from .history import History
 from .pointcloud import INSTANCE_COLORS, cloud_packet
 from .prompts import validate_settings
+from .snapshot import object_settings, snapshot_packet
 
 WEB = Path(__file__).with_name("web")
 STALE_SECONDS = 3
@@ -72,6 +74,7 @@ class Runtime:
         self.save_lock = threading.Lock()
         self.stop = threading.Event()
         self.frame = None
+        self.snapshots = deque()
         self.traffic = deque(maxlen=300)
         self.camera_error = None
         self.model_state, self.model_message, self.model_error = "loading", "等待加载模型", None
@@ -142,6 +145,31 @@ class Runtime:
             self.model_message = text
         self.log(text)
 
+    def snapshot(self, command):
+        requested_ns = time.time_ns()
+        if not isinstance(command, dict) or set(command) != {"object"}:
+            raise ValueError("请求只需提供 object")
+        settings = object_settings(command["object"], self.defaults["prompts"])
+
+        def captured():
+            frame = self.frame
+            return (frame is not None and frame.sequence > previous and frame.depth_png is not None
+                    and min(frame.metadata["color_stamp_ns"], frame.metadata["depth_stamp_ns"]) >= requested_ns)
+
+        with self.condition:
+            previous = self.sequence
+            ready = self.condition.wait_for(
+                lambda: self.stop.is_set() or self.model_state == "error" or captured(), timeout=10)
+            if self.stop.is_set() or self.model_state == "error":
+                raise RuntimeError(self.model_error or "服务正在停止")
+            if not ready:
+                raise TimeoutError("10 秒内未收到采集时间符合要求的头部 RGB-D 配对帧")
+            # Freeze before waiting for the GPU. Only the inference thread talks to model workers.
+            future = Future()
+            self.snapshots.append((self.frame, settings, future))
+            self.condition.notify_all()
+        return snapshot_packet(future.result(), requested_ns)
+
     def inference_loop(self):
         from .backend import Backend
         self.backend = Backend(self.args, self.config, self.args.output / self.session / "logs", self.stop)
@@ -153,38 +181,54 @@ class Runtime:
             last_token = None
             while not self.stop.is_set():
                 with self.condition:
-                    frame = self.frame
-                    token = (frame.sequence, self.revision) if frame else None
-                    fresh = frame and (self.args.source_image or time.monotonic() - frame.received < STALE_SECONDS)
-                    # An explicit single step can re-evaluate the same static/current frame.
-                    if (not fresh or self.camera_error or not (self.running or self.once)
-                            or (token == last_token and not self.once)):
-                        self.condition.wait(timeout=0.2)
-                        continue
-                    settings, revision = deepcopy(self.settings), self.revision
+                    if self.snapshots:
+                        frame, settings, future = self.snapshots.popleft()
+                        auto_epoch = None
+                    else:
+                        frame, future = self.frame, None
+                        token = (frame.sequence, self.revision) if frame else None
+                        fresh = frame and (self.args.source_image or time.monotonic() - frame.received < STALE_SECONDS)
+                        if (not fresh or self.camera_error or not (self.running or self.once)
+                                or (token == last_token and not self.once)):
+                            self.condition.wait(timeout=0.2)
+                            continue
+                        settings = deepcopy(self.settings)
+                        auto_epoch = self.auto_epoch if self.running else None
+                        if self.running and self.auto_started is None:
+                            self.auto_started = time.monotonic()
+                        self.once, last_token = False, token
+                    revision = self.revision
                     record_this = self.recording
                     self.inference_count += 1
                     inference_id = self.inference_count
-                    auto_epoch = self.auto_epoch if self.running else None
-                    if self.running and self.auto_started is None:
-                        self.auto_started = time.monotonic()
-                    self.once, last_token = False, token
                     self.busy = {"sequence": frame.sequence, "object": settings["object"],
                                  "action": settings["action"], "started": time.monotonic()}
                 started = time.monotonic()
-                image = Image.open(io.BytesIO(frame.jpeg)).convert("RGB")
-                infer_start = time.monotonic() - frame.received
+                image = None
                 try:
+                    image = Image.open(io.BytesIO(frame.jpeg)).convert("RGB")
+                    infer_start = time.monotonic() - frame.received
                     prediction = self.backend.predict(image, settings)
                     if record_this:
                         self.record_prediction(frame, image, prediction, revision, inference_id, auto_epoch)
-                    self.publish(frame, image, prediction, revision, auto_epoch, infer_start)
+                    item = self.publish(frame, image, prediction, revision, auto_epoch, infer_start,
+                                        snapshot=future is not None)
+                    if future is not None:
+                        future.set_result(item)
                     task = f"{self.foreground_name} 物体直出 · {settings['object']}" if settings["direct_object"] else f"{settings['object']} / {settings['action']}"
                     self.log(f"帧 {frame.sequence} · {task} · "
                           f"{prediction['seconds']:.3f}s · {int(prediction['mask'].sum())} px")
                 except Exception as exc:
+                    if future is not None:
+                        if not future.done():
+                            future.set_exception(exc)
+                        self.log(f"API 推理失败 · {exc}")
+                        continue
                     if self.stop.is_set():
                         break
+                    if image is None:
+                        self.log(f"帧 {frame.sequence} 解码失败 · {exc}")
+                        continue
                     prediction = {
                         "mask": np.zeros((image.height, image.width), bool),
                         "foreground": np.zeros((image.height, image.width), bool),
@@ -205,13 +249,21 @@ class Runtime:
                     with self.condition:
                         self.busy = None
                         self.condition.notify_all()
-                self.stop.wait(self.args.infer_interval)
+                if future is None and self.args.infer_interval:
+                    with self.condition:
+                        self.condition.wait_for(lambda: self.stop.is_set() or self.snapshots,
+                                                timeout=self.args.infer_interval)
         except Exception as exc:
             if not self.stop.is_set():
                 with self.condition:
                     self.model_state, self.model_error = "error", f"{type(exc).__name__}: {exc}"
                 self.log(f"模型初始化失败：{self.model_error}")
         finally:
+            with self.condition:
+                while self.snapshots:
+                    _, _, future = self.snapshots.popleft()
+                    future.set_exception(RuntimeError(self.model_error or "服务已停止"))
+                self.condition.notify_all()
             self.backend.close()
 
     def prepare_result(self, frame, image, prediction):
@@ -235,14 +287,14 @@ class Runtime:
             item["foreground"] = overlay(image, foreground, [40, 150, 245])
         return item
 
-    def publish(self, frame, image, prediction, revision, auto_epoch=None, infer_start=0):
+    def publish(self, frame, image, prediction, revision, auto_epoch=None, infer_start=0, *, snapshot=False):
         tick = time.monotonic()
         item = self.prepare_result(frame, image, prediction)
         mask = prediction["mask"]
         function_color = self.config.get("visualization", {}).get("function_color_rgb", [255, 60, 40])
         preview_seconds = time.monotonic() - tick
         with self.condition:
-            if revision != self.revision or self.stop.is_set():
+            if not snapshot and (revision != self.revision or self.stop.is_set()):
                 return
             self.completed += 1
             result_id = str(self.completed)
@@ -279,9 +331,10 @@ class Runtime:
                 ]
             else:
                 item["info"]["foreground_url"] = f"/api/result/{result_id}/foreground.jpg"
-            self.results[result_id], self.latest_id = item, result_id
-            while len(self.results) > 8:
-                self.results.popitem(last=False)
+            if not snapshot:
+                self.results[result_id], self.latest_id = item, result_id
+                while len(self.results) > 8:
+                    self.results.popitem(last=False)
             if (prediction["error"] is None and self.running and auto_epoch == self.auto_epoch
                     and self.auto_started is not None):
                 now = time.monotonic()
@@ -296,6 +349,7 @@ class Runtime:
         except (TypeError, ValueError) as exc:
             self.history.error = f"无法序列化历史结果 · {exc}"
             self.log(self.history.error)
+        return item
 
     def reset_auto_stats(self):
         """Called under the condition lock; invalidate in-flight work from an earlier run."""
@@ -629,6 +683,15 @@ def make_server(runtime):
                 if path == "/api/control":
                     runtime.control(command)
                     self.send(runtime.status())
+                elif path == "/api/affordance" and getattr(runtime.args, "realman_local", False):
+                    try:
+                        packet = runtime.snapshot(command)
+                    except TimeoutError as exc:
+                        self.send({"error": str(exc)}, status=504)
+                    except RuntimeError as exc:
+                        self.send({"error": str(exc)}, status=503)
+                    else:
+                        self.send(packet, "application/zip")
                 elif path == "/api/save":
                     if not isinstance(command, dict) or not isinstance(command.get("id"), str):
                         raise ValueError("需要结果 id")

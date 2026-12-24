@@ -14,11 +14,11 @@ SAM 3 按物体名称定位前景。PartGLEE 在前景裁剪内生成部件候�
 
 | 推理设备 | 手动启动命令 | 相机接入 | 默认配置 |
 | --- | --- | --- | --- |
-| 机器人，优化前 | `bash scripts/infer_realman_on_robot_original.sh` | 本机 ROS 2 订阅 | `standard` |
-| 机器人，优化后 | `bash scripts/infer_realman_on_robot_optimized.sh` | 本机 ROS 2 订阅 | `orin` |
+| 机器人，优化前 | `bash scripts/infer_realman_on_robot_original.sh start` | 本机 ROS 2 订阅 | `standard` |
+| 机器人，优化后 | `bash scripts/infer_realman_on_robot_optimized.sh start` | 本机 ROS 2 订阅 | `orin` |
 | 推理服务器 | `bash scripts/infer_realtime_realman_head_rgbd.sh` | 通过 SSH 读取机器人头部 RGB-D | `standard` |
 
-机器人两个版本默认都使用 SAM 3。原版保留原有分辨率和提示词，优化版缩小输入并使用 CUDA Graph，分割结果可能变化。[查看配置对比](doc/setup.md#orin-推理速度与配置切换)。两个脚本默认都用 8804 端口，切换前按 Ctrl+C 停止当前服务。
+机器人两个版本默认都使用 SAM 3。原版保留原有分辨率和提示词，优化版缩小输入并使用 CUDA Graph，分割结果可能变化。[查看配置对比](doc/setup.md#orin-推理速度与配置切换)。两个脚本共用 8804 端口和一个后台服务。用同一脚本的 `status` 查看模型和相机，切换前执行 `stop`。在机器人上用 [get_affordance(object="冰箱")](API/README.md#机器人实时调用) 取得本次 RGB-D 对应的结果。
 
 例如，在推理服务器上识别冰箱开门区域，启动后在网页点击“单次推理”。
 

@@ -1,0 +1,101 @@
+"""Exercise the loopback Python client and the resident inference queue with synthetic RGB-D."""
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import os
+from tempfile import TemporaryDirectory
+import threading
+import time
+from unittest.mock import patch
+
+import numpy as np
+from PIL import Image
+
+from API import get_affordance
+from affordance_jev.realtime.server import make_server, encode_image
+from verify_web_history import runtime
+
+
+class Backend:
+    def __init__(self, *args):
+        self.events = []
+
+    def load(self, progress):
+        self.events.append("load")
+
+    def predict(self, rgb, settings):
+        self.events.append(settings["object"])
+        time.sleep(0.09)  # New frames arrive while this one is being processed.
+        mask = np.zeros((rgb.height, rgb.width), bool)
+        mask[0, 0] = True
+        result = dict(settings=settings, mask=mask, foreground=mask, seconds=0.09, timing={},
+                      regions=[], candidates=[], function_decisions=[], forward_calls={}, error=None,
+                      result_mode="functional")
+        if settings["direct_object"]:
+            result.update(result_mode="sam3_direct", instances=[{"file": "instance_1.png"}],
+                          instance_masks=[mask])
+        return result
+
+    def close(self):
+        pass
+
+
+def stream(app):
+    info = {"width": 48, "height": 32, "k": [20, 0, 0, 0, 20, 0, 0, 0, 1]}
+    while not app.stop.wait(0.02):
+        seq = app.sequence + 1
+        ts = time.time_ns()
+        meta = dict(color_stamp_ns=ts, depth_stamp_ns=ts - (10**9 if seq % 2 else 0),
+                    color_frame_id="color", depth_frame_id="color", depth_unit_m=0.001,
+                    camera=dict(color_info=info, depth_info=info))
+        image = Image.new("RGB", (48, 32), (seq % 256,) * 3)
+        depth = Image.fromarray(np.full((32, 48), 1000 + seq, np.uint16))
+        app.receive(meta, encode_image(image), 0, encode_image(depth, "PNG"))
+
+
+def verify(folder):
+    app = runtime(folder)
+    app.args.realman_local = True
+    app.args.infer_interval = 0
+    app.capture_loop = lambda: stream(app)
+    server = make_server(app)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    original = app.settings.copy()
+    os.environ["AFFORDANCE_WEB_PORT"] = str(server.server_port)
+    with patch("affordance_jev.realtime.backend.Backend", Backend):
+        app.start()
+        try:
+            with ThreadPoolExecutor(3) as pool:
+                results = list(pool.map(get_affordance, ("冰箱", "杯子", "牛奶瓶")))
+            assert app.backend.events.count("load") == 1
+            assert app.settings == original and not app.running and not app.once and not app.latest_id
+            assert len(app.history.entries("recent", 1)["items"]) == 3
+            for r, target in zip(results, ("refrigerator door", "cup", "bottle")):
+                seq = r["sequence"]
+                assert seq % 2 == 0 and min(r["color_stamp_ns"], r["depth_stamp_ns"]) >= r["requested_ns"]
+                assert r["object"] == target
+                assert r["action"] == (None if target == "refrigerator door" else "grasp")
+                assert r["rgb"][0, 0, 0] == seq % 256 and r["depth"][0, 0] == 1000 + seq
+                assert r["mask"].sum() == 1 and r["mask"].dtype == bool
+                np.testing.assert_allclose(r["xyz"], [[0, 0, (1000 + seq) * .001]], rtol=1e-6)
+            assert results[0]["result_mode"] == "sam3_direct"
+            np.testing.assert_array_equal(results[0]["instance_masks"][0], results[0]["mask"])
+            assert get_affordance(object="milk bottle")["object"] == "bottle"
+            try:
+                get_affordance("unknown")
+            except ValueError as exc:
+                assert "object" in str(exc)
+            else:
+                raise AssertionError("unknown object accepted")
+            app.control({"mode": "once"})
+            with app.condition:
+                assert app.condition.wait_for(lambda: app.latest_id, timeout=3)
+            print("同帧 RGB-D、并发查询、直出实例、抓握、点云、历史与网页控制通过")
+        finally:
+            server.shutdown()
+            server.server_close()
+            app.close()
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory() as path:
+        verify(Path(path))

@@ -1,0 +1,96 @@
+"""Manage the two robot profiles as one transient user service on the Orin."""
+import argparse
+import http.client
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+
+PROJECT = Path(__file__).resolve().parents[2]
+UNIT = "realman-affordance.service"
+CONTROL = ["systemctl", "--user"]
+
+
+def service():
+    fields = "ActiveState,MainPID,WorkingDirectory,Environment"
+    data = subprocess.check_output([*CONTROL, "show", UNIT, "--property=" + fields], text=True)
+    state = dict(line.split("=", 1) for line in data.splitlines())
+    env = dict(pair.split("=", 1) for pair in shlex.split(state["Environment"]))
+    return state, env
+
+
+def status(state, env):
+    port = env["AFFORDANCE_WEB_PORT"]
+    print(f'{env["AFFORDANCE_ROBOT_PROFILE"]} · {state["ActiveState"]} · PID {state["MainPID"]} · 端口 {port}')
+    conn = http.client.HTTPConnection("127.0.0.1", int(port), timeout=3)
+    try:
+        conn.request("GET", "/api/status")
+        info = json.load(conn.getresponse())
+    except (OSError, http.client.HTTPException):
+        print("HTTP 尚未就绪，请稍后查询。")
+        return 1
+    finally:
+        conn.close()
+    model, camera = info["model"], info["camera"]
+    message = model["error"] or model["message"]
+    source = f'在线 · 帧 {camera["sequence"]}' if camera["connected"] else "等待配对帧"
+    print(f'模型 {model["foreground"]} · {message} | RGB-D {source}')
+    print("网页自动推理中" if info["running"] else "按需推理")
+    return 0 if model["state"] == "ready" and camera["connected"] else 1
+
+
+def main(profile, args):
+    parser = argparse.ArgumentParser(description="RealMan 常驻推理服务。启动参数可接在 start 后。")
+    parser.add_argument("command", choices=("start", "status", "stop"), nargs="?", default="start")
+    parser.add_argument("--auto", action="store_true", help="启动后同时开启网页自动推理")
+    launch = ["/usr/bin/bash", str(PROJECT / "src/launch/realman_env.sh"), profile]
+    if args == ["start", "--help"]:
+        os.execv(launch[0], [*launch, "--help"])
+    if not args or args[0].startswith("-"):
+        args = ["start", *args]
+    options, extra = parser.parse_known_args(args)
+    if options.command != "start" and (extra or options.auto):
+        parser.error("status 和 stop 无需启动参数")
+    if "--dry-run" in extra:
+        os.execv(launch[0], [*launch, *extra])
+    state, env = service()
+    active = state["ActiveState"] not in ("inactive", "failed")
+    if active:
+        if state["WorkingDirectory"] != str(PROJECT) or env.get("AFFORDANCE_ROBOT_PROFILE") != profile:
+            print(f'当前运行的是 {state["WorkingDirectory"]} 下的 {env.get("AFFORDANCE_ROBOT_PROFILE")}，'
+                  '请用对应入口停止后再切换。', file=sys.stderr)
+            return 1
+        if options.command == "stop":
+            subprocess.run([*CONTROL, "stop", UNIT], check=True)
+            print("已停止推理服务。")
+            return 0
+        if options.command == "start":
+            print("服务已启动，沿用当前配置。")
+            return 0
+        return status(state, env)
+    if options.command != "start":
+        print("推理服务已停止。")
+        return 3 if options.command == "status" else 0
+
+    if not options.auto:
+        extra.append("--paused")
+    # Check paths and options before detaching so input errors stay in the terminal.
+    config = json.loads(subprocess.check_output([*launch, *extra, "--dry-run"]))
+    port = config["url"].rsplit(":", 1)[1]
+    subprocess.run([
+        "systemd-run", "--user", "--collect", "--service-type=exec", f"--unit={UNIT}",
+        f"--working-directory={PROJECT}", "--property=KillMode=mixed", "--property=TimeoutStopSec=60",
+        f"--setenv=AFFORDANCE_ROBOT_PROFILE={profile}", f"--setenv=AFFORDANCE_WEB_PORT={port}",
+        *launch, *extra,
+    ], check=True)
+    print(f"后台启动 {profile} · 端口 {port}，用 status 确认模型和相机就绪。")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1], sys.argv[2:]))
+    except subprocess.CalledProcessError as exc:
+        sys.exit(exc.returncode)

@@ -11,8 +11,7 @@ from PIL import Image
 INSTANCE_COLORS = [(18, 174, 249), (255, 149, 20), (80, 200, 115), (185, 100, 220)]
 
 
-def cloud_packet(frame, item=None):
-    meta = frame.metadata
+def aligned_info(meta):
     camera = meta["camera"]
     info, color = camera["depth_info"], camera["color_info"]
     width, height = info["width"], info["height"]
@@ -20,6 +19,13 @@ def cloud_packet(frame, item=None):
     if (meta["depth_frame_id"] != meta["color_frame_id"] or k != color["k"]
             or (width, height) != (color["width"], color["height"])):
         raise ValueError("深度与彩色相机未对齐，无法生成彩色点云")
+    return info
+
+
+def cloud_packet(frame, item=None):
+    meta = frame.metadata
+    info = aligned_info(meta)
+    width, height, k = info["width"], info["height"], info["k"]
     with Image.open(io.BytesIO(frame.depth_png)) as image:
         if image.size != (width, height):
             raise ValueError("深度分辨率与标定不一致")

@@ -2,6 +2,7 @@
 import argparse
 import gzip
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -35,8 +36,9 @@ def check_live(script, port):
         with urlopen(f"http://127.0.0.1:{port}{path}", timeout=5) as response:
             return response.read()
 
-    process = subprocess.Popen(["bash", script, "--web-port", str(port), "--object", "bottle",
-                                "--action", "grasp", "--paused"], stdin=subprocess.DEVNULL)
+    assert subprocess.run(["bash", script, "status"]).returncode == 3
+    subprocess.run(["bash", script, "start", "--web-port", str(port), "--object", "bottle",
+                    "--action", "grasp"], check=True)
     try:
         # Wait for this server to bind and for a live, paired RGB-D frame.
         deadline = time.monotonic() + 600
@@ -44,8 +46,8 @@ def check_live(script, port):
         requested = False
         while time.monotonic() < deadline:
             time.sleep(1)
-            if process.poll() is not None:
-                raise RuntimeError(f"推理服务退出，返回值 {process.returncode}")
+            subprocess.run(["systemctl", "--user", "is-active", "--quiet",
+                            "realman-affordance.service"], check=True)
             try:
                 status = json.loads(read("/api/status"))
             except URLError:
@@ -83,12 +85,21 @@ def check_live(script, port):
                     assert info[key].startswith("/api/history/") and read(info[key]) == read(result[key])
                 assert any("bottle / grasp" in line for line in json.loads(read("/api/logs"))["lines"])
                 print("历史图像、掩膜、深度逐字节一致，日志可读", entry["key"], flush=True)
+                subprocess.run(["bash", script, "status"], check=True)
+                from API import get_affordance
+                os.environ["AFFORDANCE_WEB_PORT"] = str(port)
+                for name, target in (("冰箱", "refrigerator door"), ("杯子", "cup"), ("牛奶瓶", "bottle")):
+                    r = get_affordance(object=name)
+                    assert min(r["color_stamp_ns"], r["depth_stamp_ns"]) >= r["requested_ns"]
+                    assert r["object"] == target and r["action"] == (None if name == "冰箱" else "grasp")
+                    assert r["mask"].shape == r["depth"].shape == r["rgb"].shape[:2]
+                    assert r["xyz"].shape[1] == 3
+                    assert json.loads(read("/api/status"))["session"] == status["session"]
+                    print(name, r["sequence"], r["result_mode"], int(r["mask"].sum()), r["seconds"], flush=True)
                 return
         raise TimeoutError((status.get("model"), status.get("camera")))
     finally:
-        if process.poll() is None:
-            process.terminate()
-            process.wait(timeout=60)
+        subprocess.run(["bash", script, "stop"], check=True, timeout=70)
 
 
 if __name__ == "__main__":

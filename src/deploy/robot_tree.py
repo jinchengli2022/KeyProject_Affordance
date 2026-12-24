@@ -13,10 +13,10 @@ def git(*args, **kwargs):
 # Only these application files go to the device. A new server tool is never
 # included just because it happens to live beside the runtime modules.
 FILES = {
-    ".gitignore", "API/__init__.py", "API/affordance.py",
+    ".gitignore", "API/__init__.py", "API/affordance.py", "API/robot.py",
     "config/requirements-orin-partglee.txt", "config/requirements-orin-valen-4b-sft.txt",
     "scripts/infer_realman_on_robot_original.sh", "scripts/infer_realman_on_robot_optimized.sh",
-    "src/launch/realman_env.sh", "config/realtime_prompts.json",
+    "src/launch/realman_env.sh", "src/launch/realman_service.py", "config/realtime_prompts.json",
     "config/realtime_remote_sam3_evidence.json",
 }
 PACKAGE = "src/affordance_jev/"
@@ -24,7 +24,7 @@ REALTIME = PACKAGE + "realtime/"
 FILES.update(PACKAGE + name + ".py" for name in "__init__ common cuda_graph paths visualization".split())
 FILES.update(REALTIME + name + ".py" for name in (
     "__init__ backend cli foreground history part_worker pipeline pointcloud profiles prompts "
-    "realman_head_camera robot rpc sam3_worker server transport triton_cache valen valen_language valen_vision "
+    "realman_head_camera robot rpc sam3_worker server snapshot transport triton_cache valen valen_language valen_vision "
     "worker worker_service yoloe"
 ).split())
 FILES.add(REALTIME + "realman_udp.xml")

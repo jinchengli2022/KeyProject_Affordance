@@ -1,8 +1,45 @@
 # 可供性识别 Python API
 
+## 机器人实时调用
+
+在机器人项目根目录执行一次 `start`。原版和优化版共用一个用户级 systemd 服务。退出 SSH 或 Python 后模型继续驻留，机器重启后需手动启动。无需 sudo。
+
+```bash
+cd ~/ke2/affordance
+bash scripts/infer_realman_on_robot_optimized.sh start
+bash scripts/infer_realman_on_robot_optimized.sh status
+```
+
+等 `status` 显示模型就绪、RGB-D 在线后，在机器人上运行以下 Python 代码。调用方只需 NumPy、Pillow，在其他目录可将 `~/ke2/affordance` 加入 `PYTHONPATH`。
+
+```python
+from API import get_affordance
+
+result = get_affordance(object="牛奶瓶")
+print(result["sequence"], result["mask"].sum(), result["xyz"].shape)
+```
+
+| object | 物体提示词 | 输出 |
+| --- | --- | --- |
+| 冰箱、冰箱门、fridge、refrigerator | `refrigerator door` | 门面实例直出，`action=None` |
+| 杯子、cup | `cup` | `grasp` 抓握区域 |
+| 牛奶瓶、bottle、milk bottle | `bottle` | `grasp` 抓握区域 |
+
+服务在接到请求后，取首对 RGB 和深度采集时间均不早于请求的同步帧，先固定帧再排队推理。相机传输和采样间隔会带来等待，10 秒内无符合条件的配对帧会抛出 `TimeoutError`。未检出目标时正常返回空掩膜。网页与 Python 共享模型，API 结果可在网页“查询历史”中回看，调用不改网页当前查询。
+
+返回字典包含 `rgb`（H×W×3 uint8）、`depth`（H×W uint16）、`intrinsics`（3×3）、`depth_scale`（米）、`mask`（布尔数组）、`instance_masks`、`overlay`（PIL 图像）和 `xyz`（掩膜内有效深度投影的相机系 N×3 米制点）。`requested_ns`、`color_stamp_ns`、`depth_stamp_ns` 为机器人端请求和采集时间，`seconds` 仅为推理耗时。默认连接 `127.0.0.1:8804`，自定义 `--web-port` 时给调用端设置同值的 `AFFORDANCE_WEB_PORT`。
+
+```bash
+bash scripts/infer_realman_on_robot_optimized.sh stop
+```
+
+默认按需推理。需要连续识别时在网页开启自动推理或使用 `start --auto`。重复 `start` 沿用已有配置。切换到原版时先停止优化版，再把脚本名换为 `infer_realman_on_robot_original.sh`。运行 `status` 就绪时返回 0，加载中或相机未就绪返回 1，已停止返回 3。可用 `journalctl --user -u realman-affordance.service -n 40` 查看启动日志。
+
+## 离线图片调用
+
 使用本地模型处理单帧 RGB 或已对齐的 RGB-D。默认按 SAM 3、PartGLEE、Valen-4B 的顺序定位物体、分割部件、判断操作区域。调用时无需连接相机、ROS 2 或 8804 网页。
 
-## 单次调用
+### 单次调用
 
 从项目根目录运行，或将项目根目录加入外部程序的 `PYTHONPATH`。调用方需安装 NumPy 和 Pillow。推理使用项目既有的两个 Conda 环境和本地模型权重，安装方法见[部署说明](../doc/setup.md)。
 

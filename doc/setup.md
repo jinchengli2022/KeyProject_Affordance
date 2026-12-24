@@ -116,21 +116,20 @@ RGB-D 模式的网页在两张预览图下方提供 WebGL 点云窗口。折叠�
 
 设备正式目录使用 [robot 部署分支](./robot-release.md)，仅提供两个本机入口。本文的基准测试、导出、回放和服务器命令在独立的 `server` 研发目录执行，避免将开发工具复制到正式目录。
 
-在机器人项目根目录 `~/ke2/affordance` 下选择一个脚本。两版均使用本机 ROS 2 相机和 GPU 0，默认使用 SAM 3，监听 `127.0.0.1:8804`。切换前按 Ctrl+C 停止当前服务。
+在机器人项目根目录 `~/ke2/affordance` 下选择一个脚本。两版均使用本机 ROS 2 相机和 GPU 0，默认使用 SAM 3，监听 `127.0.0.1:8804`。脚本通过用户级 systemd 在后台运行，切换配置前用当前脚本执行 `stop`。
 
 | 版本 | 手动启动命令 | 网页日志中的配置 |
 | --- | --- | --- |
-| 优化前 | `bash scripts/infer_realman_on_robot_original.sh` | `standard` |
-| 优化后 | `bash scripts/infer_realman_on_robot_optimized.sh` | `orin` |
+| 优化前 | `bash scripts/infer_realman_on_robot_original.sh start` | `standard` |
+| 优化后 | `bash scripts/infer_realman_on_robot_optimized.sh start` | `orin` |
 
-远程访问时，在客户端终端运行以下命令并保持 SSH 会话打开。示例启动优化版，网页转发到客户端的 [18804 端口](http://127.0.0.1:18804/)。使用原版时把脚本名换成 `infer_realman_on_robot_original.sh`。
+启动后用同一脚本的 `status` 查看模型与相机是否就绪。默认按需推理，Python 只需传入物体名，详见[机器人实时调用](../API/README.md#机器人实时调用)。退出 SSH 不会关闭服务。远程查看[网页](http://127.0.0.1:18804/)时在客户端单独建立端口转发。
 
 ```bash
-ssh -t -L 127.0.0.1:18804:127.0.0.1:8804 realman@100.112.198.97 \
-  'cd ~/ke2/affordance && bash scripts/infer_realman_on_robot_optimized.sh --object fridge --action open'
+ssh -NT -L 127.0.0.1:18804:127.0.0.1:8804 realman@100.112.198.97
 ```
 
-两个机器人入口均可追加 `--paused` 等待单次推理，或用 `--direct-object --object "refrigerator door"` 直出门面实例。在 `server` 研发分支中，为兼容已有操作，服务器入口 `infer_realtime_realman_head_rgbd.sh` 在机器人部署目录下运行时仍会转入本机优化版。
+两个机器人入口均可用 `start --auto` 开启连续识别，或用 `--direct-object --object "refrigerator door"` 直出门面实例。在 `server` 研发分支中，为兼容已有操作，服务器入口 `infer_realtime_realman_head_rgbd.sh` 在机器人部署目录下运行时仍会转入本机优化版。
 
 打开网页后可在日志中确认当前配置。等待模型就绪，在暂停状态点“单次推理”，或开启自动推理。相机采集独立运行，加载模型期间可切换到实时点云。
 
@@ -152,13 +151,13 @@ ssh -t -L 127.0.0.1:18804:127.0.0.1:8804 realman@100.112.198.97 \
 
 ```bash
 cd ~/ke2/affordance
-bash scripts/infer_realman_on_robot_optimized.sh --object bottle --action grasp --paused --keep-warm
+bash scripts/infer_realman_on_robot_optimized.sh start --object bottle --action grasp --paused --keep-warm
 ```
 
 首次推理包含 CUDA 预热。切换到不同长宽比的目标时，首次使用新尺寸也可能稍慢。在同一进程中继续推理即可复用模型和 CUDA Graph。
 
 - 间歇点击时可加 `--keep-warm`。前景进程空闲时每 250 毫秒将一个 GPU 标量置零，避免 GPU 掉电后重新唤醒。此选项增加待机功耗，默认关闭。退出进程后停止。
-- 连续识别直接运行上表中的脚本。原版和优化版共用推理代码，各自固定使用下表中的对应配置。推理服务器默认使用 `standard`。
+- 连续识别可用 `start --auto`。原版和优化版共用推理代码，各自固定使用下表中的对应配置。推理服务器默认使用 `standard`。
 
 | 设置 | `standard` | `orin` |
 | --- | --- | --- |
@@ -189,7 +188,7 @@ bash scripts/infer_realman_on_robot_optimized.sh --object bottle --action grasp 
 机器人已部署两个前景模型。默认使用 SAM 3，适合目标种类不固定的任务。下列命令在机器人项目根目录执行，使用 YOLOE-11L、PartGLEE 和 Valen-4B。仅加载选定的前景模型。网页模型栏会显示名称。停止服务后去掉 `--foreground yoloe` 即可切回 SAM 3。
 
 ```bash
-bash scripts/infer_realman_on_robot_optimized.sh --foreground yoloe --object bottle --action grasp --paused --keep-warm
+bash scripts/infer_realman_on_robot_optimized.sh start --foreground yoloe --object bottle --action grasp --paused --keep-warm
 ```
 
 [YOLOE](https://docs.ultralytics.com/models/yoloe/) 的文本提示在本项目由 MobileCLIP 离线编码。每帧按比例缩放并补边到 640 × 640，以 FP16 运行分割网络，再把实例映射回原图。默认分数下限为 0.25。功能识别选得分最高的非空前景，继续运行部件分割和逐候选判断。没有前景时直接返回空掩膜，不应把这类帧当作完整推理测速。
