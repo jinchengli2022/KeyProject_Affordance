@@ -50,7 +50,10 @@
     </aside>
     <div class="workspace">
       <div class="actionbar">
-        <div><span class="eyebrow">当前已应用的任务</span><h2 id="task-title">等待配置</h2><p id="task-status" aria-live="polite">正在连接相机并加载模型…</p></div>
+        <div>
+          <span class="eyebrow">当前已应用的任务</span><h2 id="task-title">等待配置</h2>
+          <p id="task-status"><span id="task-phase" aria-live="polite">正在连接相机并加载模型…</span><strong id="task-elapsed" role="timer"></strong></p>
+        </div>
         <div class="controls"><button id="once" class="primary" disabled>单次推理</button></div>
       </div>
       <div class="recording-controls">

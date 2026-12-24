@@ -20,6 +20,13 @@ def check(folder):
     go = threading.Event()
     cloud = threading.Event()
     encode = server.cloud_packet
+    status = app.status
+
+    def frozen_elapsed():
+        data = status()
+        if data['busy']:
+            data['busy']['elapsed_seconds'] = 0.0
+        return data
 
     class SlowBackend(Backend):
         def predict(self, rgb, settings):
@@ -32,7 +39,8 @@ def check(folder):
         return encode(frame, item)
 
     with patch('affordance_jev.realtime.backend.Backend', SlowBackend), \
-            patch.object(server, 'cloud_packet', delayed), sync_playwright() as p:
+            patch.object(server, 'cloud_packet', delayed), patch.object(app, 'status', frozen_elapsed), \
+            sync_playwright() as p:
         app.start()
         browser = p.chromium.launch(args=['--no-sandbox', '--enable-unsafe-swiftshader'])
         try:
@@ -46,21 +54,45 @@ def check(folder):
             expect(page.locator('#camera-dot')).to_have_class('dot')
             assert not page.locator('[data-compare], [data-cloud], #run').count()
             assert not app.camera.requests
+            elapsed = page.locator('#task-elapsed')
+            task = page.locator('#task-status')
+
+            def wait_elapsed(seconds):
+                page.wait_for_function("""seconds =>
+                    parseFloat(document.getElementById('task-elapsed').innerText.split(' ').at(-2)) >= seconds
+                """, arg=seconds)
+
             for seq in (1, 2):
                 go.clear()
-                page.click('#once')
+                app.camera.gate.clear()
+                start = page.locator('#once').evaluate("""button => {
+                    button.click();
+                    return document.getElementById('task-status').textContent;
+                }""")
+                assert '正在获取输入图像… · 已用 0.0 s' in start, start
+                wait_elapsed(0.3)
+                app.camera.gate.set()
                 expect(page.locator('#live-frame')).to_have_text(f'输入帧 #{seq}')
                 expect(page.locator('#live')).to_be_visible()
                 expect(page.locator('#result')).to_be_hidden()
                 expect(page.locator('#result-placeholder')).to_contain_text('正在推理')
+                expect(task).to_contain_text('正在推理 · 已用')
+                current = float(elapsed.inner_text().split()[-2])
+                assert current >= 0.3
+                wait_elapsed(current + 0.3)
                 assert len(app.camera.requests) == seq
                 go.set()
                 expect(page.locator('#result-frame')).to_have_text(f'结果帧 #{seq}')
                 expect(page.locator('#result-badge')).to_have_text('推理耗时 0.090 s')
+                expect(task).to_contain_text('推理耗时 0.090 s · 总用时')
+                total = elapsed.inner_text()
+                assert float(total.split()[-2]) >= current + 0.3
                 expect(page.locator('#live')).to_have_attribute('data-sequence', str(seq))
                 expect(page.locator('#result')).to_have_attribute('data-sequence', str(seq))
             cloud.set()
             expect(page.locator('#cloud-frame')).to_have_text('推理帧 #2')
+            page.wait_for_timeout(250)
+            expect(elapsed).to_have_text(total)
             page.click('[data-view=mask_url]')
             expect(page.locator('#result')).to_have_attribute('data-sequence', '2')
             page.reload()
@@ -75,8 +107,9 @@ def check(folder):
             assert not errors, errors
             assert not any('/api/live' in path for path in paths)
             assert len(app.camera.requests) == 2
-            print('输入先显示、旧结果清除、点云延迟、同帧结果与耗时、刷新、手机布局通过')
+            print('取帧和推理连续计时、完成停表、再次清零、输入先显示、点云延迟、同帧结果、刷新、手机布局通过')
         finally:
+            app.camera.gate.set()
             go.set()
             cloud.set()
             browser.close()
