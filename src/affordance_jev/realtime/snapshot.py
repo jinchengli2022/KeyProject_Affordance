@@ -9,7 +9,7 @@ from .prompts import validate_settings
 
 
 ROUTES = {
-    "fridge": ("left_wrist", "vertical gap", ""),
+    "fridge": ("left_wrist", "dark vertical gap on white surface", ""),
     "bottle": ("left_wrist", "bottle", "grasp"),
     "cup": ("right_wrist", "cup", "grasp"),
 }
@@ -17,7 +17,8 @@ ROUTES = {
 
 def object_settings(name, prompts):
     key = name.strip().lower().replace("_", " ") if isinstance(name, str) else ""
-    if key in ("冰箱", "冰箱门", "冰箱门缝", "refrigerator", "refrigerator door", "fridge gap", "vertical gap"):
+    if key in ("冰箱", "冰箱门", "冰箱门缝", "refrigerator", "refrigerator door",
+               "fridge gap", "vertical gap", ROUTES["fridge"][1]):
         key = "fridge"
     elif key in ("水杯", "杯子", "water cup"):
         key = "cup"

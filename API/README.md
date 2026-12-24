@@ -14,11 +14,11 @@ curl -fsS http://127.0.0.1:8805/api/v1/affordance \
 
 | 请求示例 | 英文名称 | 实际相机 | 模型提示词 | 识别方式 |
 | --- | --- | --- | --- | --- |
-| `{"object":"冰箱"}` | `fridge` | 左腕 | `vertical gap` | 冰箱门缝直出 |
+| `{"object":"冰箱"}` | `fridge` | 左腕 | `dark vertical gap on white surface` | 冰箱门缝直出 |
 | `{"object":"牛奶瓶"}` | `bottle` | 左腕 | `bottle` | `grasp` 抓取区域 |
 | `{"object":"水杯"}` | `cup` | 右腕 | `cup` | `grasp` 抓取区域 |
 
-旧名称 `杯子`、`milk bottle`、`refrigerator` 仍可用。冰箱类请求现定位门缝。需要整扇门时可在 8804 网页使用“冰箱门直出”。门缝使用视觉提示词定位竖缝，在存在多条竖缝的画面中可能检出其他缝隙。
+旧名称 `杯子`、`milk bottle`、`refrigerator` 仍可用。冰箱类请求现定位门缝。需要整扇门时可在 8804 网页使用“冰箱门直出”。请让左腕相机对准白色冰箱门与箱体间的竖缝。模型按外观定位，其他白色表面上的相似竖缝仍可能误检。
 
 `GET /api/v1/health` 的 `api_cameras` 给出三类任务的相机映射。`camera` 与 `camera_state` 表示网页手动选择及其状态，实际 HTTP 查询的相机以本次响应的 `camera` 为准。`ready` 表示模型已加载且订阅进程没有报告异常。`busy` 表示正在采集、排队或推理。健康检查不触发相机采集，不能保证下次取帧成功。
 

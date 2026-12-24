@@ -167,7 +167,7 @@ def verify(folder):
                 gap, milk, cup = [f.result() for f in futures]
             assert gap["camera"] == milk["camera"] == "left_wrist" and cup["camera"] == "right_wrist"
             assert gap["sequence"] == milk["sequence"] != cup["sequence"]
-            assert gap["object"] == "vertical gap" and gap["action"] is None
+            assert gap["object"] == "dark vertical gap on white surface" and gap["action"] is None
             assert (milk["object"], cup["object"]) == ("bottle", "cup") and milk["action"] == cup["action"] == "grasp"
             assert camera()["id"] == "head" and camera()["device"] is None
             assert len({r["history_key"] for r in (gap, milk, cup)}) == 3

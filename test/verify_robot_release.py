@@ -106,7 +106,7 @@ def check_live(script, port):
                 subprocess.run(["bash", script, "status"], check=True)
                 from API import get_affordance, get_affordance_details
                 os.environ["AFFORDANCE_API_PORT"] = str(port + 1)
-                for name, target in (("冰箱", "vertical gap"), ("牛奶瓶", "bottle"), ("水杯", "cup")):
+                for name, target in (("冰箱", "dark vertical gap on white surface"), ("牛奶瓶", "bottle"), ("水杯", "cup")):
                     r = get_affordance_details(object=name)
                     assert min(r["color_stamp_ns"], r["depth_stamp_ns"]) >= r["requested_ns"]
                     assert r["object"] == target and r["action"] == (None if name == "冰箱" else "grasp")

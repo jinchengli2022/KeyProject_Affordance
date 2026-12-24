@@ -76,11 +76,11 @@ def verify(folder):
             stats = app.status()["inference_timing"]
             assert stats["count"] == 3 and stats["latest"]["trigger"] == "api"
             assert abs(stats["average_seconds"] - 0.09) < 1e-9
-            for r, target in zip(results, ("vertical gap", "cup", "bottle")):
+            for r, target in zip(results, ("dark vertical gap on white surface", "cup", "bottle")):
                 seq = r["sequence"]
                 assert seq % 3 == 2 and min(r["color_stamp_ns"], r["depth_stamp_ns"]) >= r["requested_ns"]
                 assert r["object"] == target
-                assert r["action"] == (None if target == "vertical gap" else "grasp")
+                assert r["action"] == (None if target == "dark vertical gap on white surface" else "grasp")
                 assert r["camera"] == ("right_wrist" if target == "cup" else "left_wrist")
                 assert r["rgb"][0, 0, 0] == seq % 256 and r["depth"][0, 0] == 1000 + seq
                 assert r["mask"].sum() == 1 and r["mask"].dtype == bool

@@ -12,7 +12,7 @@
     const direct = entry.mode.endsWith('_direct');
     const date = new Date(entry.time);
     const time = date.toLocaleDateString('sv-SE') + ' ' + date.toLocaleTimeString('zh-CN', {hour12: false});
-    const target = entry.requested_object && {'vertical gap': '冰箱门缝', bottle: '牛奶瓶', cup: '水杯'}[entry.object];
+    const target = entry.requested_object && (direct ? '冰箱门缝' : {bottle: '牛奶瓶', cup: '水杯'}[entry.object]);
     const task = [target, entry.object, direct ? '物体直出' : entry.action].filter(Boolean).join(' · ');
     const outcome = entry.error ? 'error' : entry.mask_pixels ? 'hit' : 'empty';
     const model = entry.model === 'sam3' ? 'SAM 3' : entry.model.toUpperCase();
