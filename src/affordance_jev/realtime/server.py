@@ -2,7 +2,7 @@
 from collections import OrderedDict, deque
 from concurrent.futures import Future
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
@@ -56,6 +56,15 @@ class Frame:
         return None
 
 
+@dataclass(eq=False)
+class Query:
+    trigger: str
+    settings: dict
+    revision: int
+    requested_ns: int = field(default_factory=time.time_ns)
+    future: Future = field(default_factory=Future)
+
+
 class Runtime:
     def __init__(self, args, config, defaults, camera=None):
         self.args, self.config, self.defaults, self.camera = args, config, defaults, camera
@@ -74,7 +83,7 @@ class Runtime:
         self.save_lock = threading.Lock()
         self.stop = threading.Event()
         self.frame = None
-        self.awaiting_frame = {}
+        self.awaiting_frame = []
         self.snapshots = deque()
         self.traffic = deque(maxlen=300)
         self.camera_error = None
@@ -92,6 +101,7 @@ class Runtime:
         self.recording = bool(getattr(args, "record", False))
         self.record_dir = Path(getattr(args, "record_dir", PROJECT / "data/realman_head_rgbd")) / self.session
         self.history = None if args.dry_run else History(args.output, self.record_dir.parent)
+        self.history_key = None
         self.inference_count = self.recorded_count = 0
         self.record_error = self.last_record_path = None
 
@@ -110,10 +120,10 @@ class Runtime:
             # not replace it while the HTTP thread is waiting to run.
             if self.awaiting_frame and depth_png is not None:
                 stamp = min(metadata["color_stamp_ns"], metadata["depth_stamp_ns"])
-                for future, (requested_ns, settings) in list(self.awaiting_frame.items()):
-                    if stamp >= requested_ns:
-                        self.snapshots.append((self.frame, settings, future))
-                        del self.awaiting_frame[future]
+                for query in self.awaiting_frame.copy():
+                    if stamp >= query.requested_ns:
+                        self.snapshots.append((self.frame, query))
+                        self.awaiting_frame.remove(query)
             self.traffic.append((now, size))
             while self.traffic and now - self.traffic[0][0] > 5:
                 self.traffic.popleft()
@@ -159,18 +169,22 @@ class Runtime:
             raise ValueError("请求只需提供 object")
         settings = object_settings(command["object"], self.defaults["prompts"])
 
-        future = Future()
-        requested_ns = time.time_ns()
         with self.condition:
-            self.awaiting_frame[future] = (requested_ns, settings)
-            self.condition.wait_for(lambda: future not in self.awaiting_frame
-                                    or self.stop.is_set() or self.model_state == "error", timeout=10)
-            if self.awaiting_frame.pop(future, None) is not None:
-                if self.stop.is_set() or self.model_state == "error":
-                    raise RuntimeError(self.model_error or "服务正在停止")
-                raise TimeoutError("10 秒内未收到采集时间符合要求的头部 RGB-D 配对帧")
-        # Only the inference thread talks to the model workers.
-        return snapshot_packet(future.result(), requested_ns)
+            query = self.request_frame("api", settings)
+        return snapshot_packet(query.future.result(), query.requested_ns)
+
+    def request_frame(self, trigger, settings):
+        """Called under the condition lock. Capture before waiting for the shared GPU."""
+        query = Query(trigger, deepcopy(settings), self.revision)
+        self.awaiting_frame.append(query)
+        self.condition.wait_for(lambda: query not in self.awaiting_frame
+                                or self.stop.is_set() or self.model_state == "error", timeout=10)
+        if query in self.awaiting_frame:
+            self.awaiting_frame.remove(query)
+            if self.stop.is_set() or self.model_state == "error":
+                raise RuntimeError(self.model_error or "服务正在停止")
+            raise TimeoutError("10 秒内未收到采集时间符合要求的头部 RGB-D 配对帧")
+        return query
 
     def inference_loop(self):
         from .backend import Backend
@@ -184,74 +198,76 @@ class Runtime:
             while not self.stop.is_set():
                 with self.condition:
                     if self.snapshots:
-                        frame, settings, future = self.snapshots.popleft()
+                        frame, query = self.snapshots.popleft()
+                        settings, revision = query.settings, query.revision
                         auto_epoch = None
                     else:
-                        frame, future = self.frame, None
+                        frame, query = self.frame, None
                         token = (frame.sequence, self.revision) if frame else None
                         fresh = frame and (self.args.source_image or time.monotonic() - frame.received < STALE_SECONDS)
                         if (not fresh or self.camera_error or not (self.running or self.once)
                                 or (token == last_token and not self.once)):
                             self.condition.wait(timeout=0.2)
                             continue
-                        settings = deepcopy(self.settings)
+                        settings, revision = deepcopy(self.settings), self.revision
                         auto_epoch = self.auto_epoch if self.running else None
                         if self.running and self.auto_started is None:
                             self.auto_started = time.monotonic()
                         self.once, last_token = False, token
-                    revision = self.revision
-                    record_this = self.recording
+                    trigger = query.trigger if query else ("auto" if auto_epoch is not None else "web")
+                    record_this = self.recording and trigger != "auto"
                     self.inference_count += 1
                     inference_id = self.inference_count
-                    self.busy = {"sequence": frame.sequence, "object": settings["object"],
+                    self.busy = {"trigger": trigger, "sequence": frame.sequence, "object": settings["object"],
                                  "action": settings["action"], "started": time.monotonic()}
                 started = time.monotonic()
-                image = None
                 try:
                     image = Image.open(io.BytesIO(frame.jpeg)).convert("RGB")
                     infer_start = time.monotonic() - frame.received
-                    prediction = self.backend.predict(image, settings)
+                    failure = None
+                    try:
+                        prediction = self.backend.predict(image, settings)
+                    except Exception as exc:
+                        if self.stop.is_set():
+                            raise
+                        failure = exc
+                        prediction = {
+                            "mask": np.zeros((image.height, image.width), bool),
+                            "foreground": np.zeros((image.height, image.width), bool),
+                            "settings": settings, "error": f"{type(exc).__name__}: {exc}",
+                            "result_mode": f"{self.foreground}_direct" if settings["direct_object"] else "functional",
+                            "seconds": time.monotonic() - started, "timing": {}, "requests": {},
+                            "regions": [], "candidates": [], "foreground_decisions": [],
+                            "function_decisions": [], "forward_calls": {},
+                        }
                     if record_this:
-                        self.record_prediction(frame, image, prediction, revision, inference_id, auto_epoch)
-                    item = self.publish(frame, image, prediction, revision, auto_epoch, infer_start,
-                                        snapshot=future is not None)
-                    if future is not None:
-                        future.set_result(item)
-                    task = f"{self.foreground_name} 物体直出 · {settings['object']}" if settings["direct_object"] else f"{settings['object']} / {settings['action']}"
-                    self.log(f"帧 {frame.sequence} · {task} · "
-                          f"{prediction['seconds']:.3f}s · {int(prediction['mask'].sum())} px")
+                        self.record_prediction(frame, image, prediction, revision, inference_id, trigger)
+                    item = self.publish(frame, image, prediction, revision, auto_epoch, infer_start, query=query)
+                    if failure:
+                        raise failure
+                    if query:
+                        query.future.set_result(item)
+                    if trigger != "auto":
+                        origin = "API" if trigger == "api" else "网页手动"
+                        task = (f"{self.foreground_name} 物体直出 · {settings['object']}" if settings["direct_object"]
+                                else f"{settings['object']} / {settings['action']}")
+                        self.log(f"{origin} · 帧 {frame.sequence} · {task} · "
+                                 f"{prediction['seconds']:.3f}s · {int(prediction['mask'].sum())} px")
                 except Exception as exc:
-                    if future is not None:
-                        if not future.done():
-                            future.set_exception(exc)
-                        self.log(f"API 推理失败 · {exc}")
-                        continue
+                    if query and not query.future.done():
+                        query.future.set_exception(exc)
                     if self.stop.is_set():
                         break
-                    if image is None:
-                        self.log(f"帧 {frame.sequence} 解码失败 · {exc}")
-                        continue
-                    prediction = {
-                        "mask": np.zeros((image.height, image.width), bool),
-                        "foreground": np.zeros((image.height, image.width), bool),
-                        "settings": settings, "error": f"{type(exc).__name__}: {exc}",
-                        "result_mode": f"{self.foreground}_direct" if settings["direct_object"] else "functional",
-                        "seconds": time.monotonic() - started, "timing": {}, "requests": {},
-                        "regions": [], "candidates": [], "foreground_decisions": [],
-                        "function_decisions": [], "forward_calls": {},
-                    }
-                    if record_this:
-                        self.record_prediction(frame, image, prediction, revision, inference_id, auto_epoch)
-                    self.publish(frame, image, prediction, revision, auto_epoch, infer_start)
-                    with self.condition:
-                        self.running = self.once = False
-                        self.reset_auto_stats()
-                    self.log(f"推理失败，自动推理已暂停：{prediction['error']}")
+                    if trigger == "auto":
+                        with self.condition:
+                            self.running = False
+                            self.reset_auto_stats()
+                    self.log(f"{trigger} 推理失败 · {exc}")
                 finally:
                     with self.condition:
                         self.busy = None
                         self.condition.notify_all()
-                if future is None and self.args.infer_interval:
+                if auto_epoch is not None and self.args.infer_interval:
                     with self.condition:
                         self.condition.wait_for(lambda: self.stop.is_set() or self.snapshots,
                                                 timeout=self.args.infer_interval)
@@ -263,8 +279,8 @@ class Runtime:
         finally:
             with self.condition:
                 while self.snapshots:
-                    _, _, future = self.snapshots.popleft()
-                    future.set_exception(RuntimeError(self.model_error or "服务已停止"))
+                    _, query = self.snapshots.popleft()
+                    query.future.set_exception(RuntimeError(self.model_error or "服务已停止"))
                 self.condition.notify_all()
             self.backend.close()
 
@@ -289,20 +305,21 @@ class Runtime:
             item["foreground"] = overlay(image, foreground, [40, 150, 245])
         return item
 
-    def publish(self, frame, image, prediction, revision, auto_epoch=None, infer_start=0, *, snapshot=False):
+    def publish(self, frame, image, prediction, revision, auto_epoch=None, infer_start=0, *, query=None):
         tick = time.monotonic()
         item = self.prepare_result(frame, image, prediction)
         mask = prediction["mask"]
         function_color = self.config.get("visualization", {}).get("function_color_rgb", [255, 60, 40])
         preview_seconds = time.monotonic() - tick
         with self.condition:
-            if not snapshot and (revision != self.revision or self.stop.is_set()):
+            trigger = query.trigger if query else ("auto" if auto_epoch is not None else "web")
+            if trigger == "auto" and (revision != self.revision or self.stop.is_set()):
                 return
             self.completed += 1
             result_id = str(self.completed)
             item["info"] = {
                 "id": result_id, "sequence": frame.sequence,
-                "trigger": "auto" if auto_epoch is not None else "once",
+                "trigger": trigger,
                 "completed_at": datetime.now(timezone.utc).isoformat(),
                 "received_at": frame.received_at, "object": prediction["settings"]["object"],
                 "action": None if prediction["settings"]["direct_object"] else prediction["settings"]["action"],
@@ -333,7 +350,9 @@ class Runtime:
                 ]
             else:
                 item["info"]["foreground_url"] = f"/api/result/{result_id}/foreground.jpg"
-            if not snapshot:
+            if query:
+                item["info"]["requested_ns"] = query.requested_ns
+            if trigger != "api" and revision == self.revision:
                 self.results[result_id], self.latest_id = item, result_id
                 while len(self.results) > 8:
                     self.results.popitem(last=False)
@@ -345,9 +364,14 @@ class Runtime:
                     self.auto_completions.popleft()
                 self.auto_completed += 1
             self.condition.notify_all()
+        if trigger == "auto":
+            return item
         # History uses the same encoded images, outside the live camera/status lock.
         try:
-            self.history.add(f"{self.session}-{result_id}", item, self.details(item))
+            key = f"{self.session}-{result_id}"
+            self.history.add(key, item, self.details(item))
+            with self.condition:
+                self.history_key = key
         except (TypeError, ValueError) as exc:
             self.history.error = f"无法序列化历史结果 · {exc}"
             self.log(self.history.error)
@@ -373,7 +397,7 @@ class Runtime:
         with self.condition:
             if "recording" in command:
                 self.recording = command["recording"]
-                events.append("开启逐帧记录" if self.recording else "关闭逐帧记录")
+                events.append("开启查询归档" if self.recording else "关闭查询归档")
                 if self.recording:
                     self.record_error = None
             if updated is not None and updated != self.settings:
@@ -386,7 +410,11 @@ class Runtime:
             if mode is not None:
                 if self.running != (mode == "run"):
                     self.reset_auto_stats()
-                self.running, self.once = mode == "run", mode == "once"
+                self.running = mode == "run"
+                local_once = mode == "once" and getattr(self.args, "realman_local", False)
+                self.once = mode == "once" and not local_once
+                if local_once:
+                    self.request_frame("web", self.settings)
                 events.append({"run": "开始自动推理", "pause": "暂停自动推理", "once": "请求单次推理"}[mode])
             self.condition.notify_all()
         if events:
@@ -430,9 +458,11 @@ class Runtime:
                 "auto_inference": {"fps": auto_fps, "completed": self.auto_completed,
                                    "window_seconds": INFERENCE_FPS_WINDOW, "elapsed_seconds": elapsed},
                 "settings": deepcopy(self.settings), "revision": self.revision,
-                "running": self.running, "pending_once": self.once, "busy": busy,
+                "running": self.running, "busy": busy,
+                "pending_once": (self.once or any(q.trigger == "web" for q in self.awaiting_frame)
+                                 or any(q.trigger == "web" for _, q in self.snapshots)),
                 "completed": self.completed, "result": result,
-                "history_error": self.history.error,
+                "history_error": self.history.error, "history_key": self.history_key,
                 "recording": {"enabled": self.recording, "saved": self.recorded_count,
                               "directory": str(self.record_dir), "last_path": self.last_record_path,
                               "error": self.record_error},
@@ -487,8 +517,8 @@ class Runtime:
                 temporary.write_text(json.dumps(self.details(item), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
                 temporary.replace(output / "result.json")
 
-    def record_prediction(self, frame, image, prediction, revision, inference_id, auto_epoch=None):
-        """Record every opted-in inference, including errors and superseded queries.
+    def record_prediction(self, frame, image, prediction, revision, inference_id, trigger="web"):
+        """Archive opted-in web and API queries, including errors and superseded queries.
 
         The switch is sampled when inference starts. Synchronous writes bound memory
         and complete before the next inference, independently of the eight-item UI cache.
@@ -500,7 +530,7 @@ class Runtime:
                 current_revision = self.revision
             item["info"] = {
                 "inference_id": inference_id, "sequence": frame.sequence, "revision": revision,
-                "trigger": "auto" if auto_epoch is not None else "once",
+                "trigger": trigger,
                 "current_revision_at_completion": current_revision,
                 "received_at": frame.received_at,
                 "recorded_at": datetime.now(timezone.utc).isoformat(),
@@ -539,6 +569,13 @@ class Runtime:
 def make_server(runtime):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+
+        def handle(self):
+            try:
+                super().handle()
+            except ConnectionResetError:
+                # Closing a browser tab can reset an idle HTTP/1.1 connection between requests.
+                pass
 
         def log_message(self, *_):
             pass
@@ -686,14 +723,7 @@ def make_server(runtime):
                     runtime.control(command)
                     self.send(runtime.status())
                 elif path == "/api/affordance" and getattr(runtime.args, "realman_local", False):
-                    try:
-                        packet = runtime.snapshot(command)
-                    except TimeoutError as exc:
-                        self.send({"error": str(exc)}, status=504)
-                    except RuntimeError as exc:
-                        self.send({"error": str(exc)}, status=503)
-                    else:
-                        self.send(packet, "application/zip")
+                    self.send(runtime.snapshot(command), "application/zip")
                 elif path == "/api/save":
                     if not isinstance(command, dict) or not isinstance(command.get("id"), str):
                         raise ValueError("需要结果 id")
@@ -702,7 +732,11 @@ def make_server(runtime):
                     self.send({"error": "Not found"}, status=404)
             except (ValueError, TypeError) as exc:
                 self.send({"error": str(exc)}, status=400)
-            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            except TimeoutError as exc:
+                self.send({"error": str(exc)}, status=504)
+            except RuntimeError as exc:
+                self.send({"error": str(exc)}, status=503)
+            except (BrokenPipeError, ConnectionResetError):
                 pass
             except Exception as exc:
                 self.send({"error": f"{type(exc).__name__}: {exc}"}, status=500)

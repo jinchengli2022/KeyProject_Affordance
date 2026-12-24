@@ -28,7 +28,7 @@
       </section>
       <section id="query-section">
         <span class="eyebrow">查询设置</span><h2>物体与操作</h2>
-        <p class="hint">初始值仅为示例，可按当前物体修改。修改后点击“应用设置”。</p>
+        <p class="hint">填好后点击“单次推理”直接识别，或点击“应用设置”更新自动推理任务。</p>
         <div class="object-heading">
           <label for="object">目标物体名称</label>
           <button id="fridge-door-preset" class="secondary" value="refrigerator door" title="填入 refrigerator door 并应用物体直出" disabled>冰箱门直出</button>
@@ -51,11 +51,11 @@
     <div class="workspace">
       <div class="actionbar">
         <div><span class="eyebrow">当前已应用的任务</span><h2 id="task-title">等待配置</h2><p id="task-status" aria-live="polite">正在连接相机并加载模型…</p></div>
-        <div class="controls"><button id="run" class="primary" disabled>开始自动推理</button><button id="once" class="secondary" disabled>单次推理</button></div>
+        <div class="controls"><button id="once" class="primary" disabled>单次推理</button><button id="run" class="secondary" disabled>开始自动推理</button></div>
       </div>
       <div class="recording-controls">
-        <label class="record-toggle"><input id="record" type="checkbox" disabled>开启逐帧记录</label>
-        <span id="record-status">逐帧记录未开启</span>
+        <label class="record-toggle"><input id="record" type="checkbox" disabled>另存查询文件</label>
+        <span id="record-status">手动和 API 查询会进入历史，自动推理仅实时显示。</span>
       </div>
       <div class="comparison-controls">
         <div class="view-options" role="group" aria-label="画面对比方式">
@@ -181,14 +181,15 @@
           <select id="history-source" aria-label="历史来源">
             <option value="recent">最近查询</option>
             <option value="saved">手动保存</option>
-            <option value="recorded">逐帧记录</option>
+            <option value="recorded">查询归档</option>
+            <option value="legacy">旧版历史</option>
           </select>
           <button id="history-refresh" class="secondary">刷新</button>
         </div>
         <div class="history-tools">
           <input type="search" id="history-search" aria-label="搜索历史" placeholder="搜索物体、操作或日期">
           <select id="history-filter" aria-label="筛选查询">
-            <option value="">全部</option><option value="once">单次</option><option value="auto">自动</option>
+            <option value="">全部</option><option value="web">网页手动</option><option value="api">API</option>
             <option value="hit">有结果</option><option value="empty">空掩膜</option><option value="error">失败</option>
           </select>
         </div>

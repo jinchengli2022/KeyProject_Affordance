@@ -90,8 +90,7 @@ class History:
                  **item.get("instance_files", {})}
         if "foreground" in item:
             files["foreground_overlay.jpg"] = item["foreground"]
-        # Full depth streams are opt-in via recording. Reuse compressed bytes for single steps.
-        if trigger == "once" and item["frame"].depth_png is not None:
+        if item["frame"].depth_png is not None:
             files["depth.png"] = item["frame"].depth_png
         files["result.json"] = json.dumps(details, ensure_ascii=False).encode()
         brief = json.dumps(summary(key, details), ensure_ascii=False)
@@ -110,11 +109,15 @@ class History:
                 self.failed(exc)
 
     def entries(self, source, page):
-        if source == "recent":
+        if source in ("recent", "legacy"):
+            # Earlier releases stored both web and API as "once". Keep those rows intact.
+            triggers = ("web", "api") if source == "recent" else ("once", "auto")
             with self.lock:
-                rows = self.db.execute("SELECT summary FROM queries ORDER BY rowid DESC").fetchall() if self.db else []
+                rows = self.db.execute(
+                    "SELECT summary FROM queries WHERE trigger IN (?, ?) ORDER BY rowid DESC", triggers
+                ).fetchall() if self.db else []
             return {"items": [json.loads(row[0]) for row in rows], "more": False,
-                    "limit": PER_MODE, "error": self.error}
+                    "limit": PER_MODE if source == "recent" else None, "error": self.error}
         if source not in self.roots or page < 0:
             raise ValueError("历史来源或页码无效")
         start = page * PAGE_SIZE

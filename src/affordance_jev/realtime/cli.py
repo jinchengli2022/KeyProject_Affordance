@@ -27,7 +27,7 @@ def inference_parser(description):
     parser.add_argument("--action", default=None)
     parser.add_argument("--infer-interval", type=float, default=0)
     parser.add_argument("--paused", action="store_true")
-    parser.add_argument("--record", action="store_true", help="启动时开启逐次输入/结果记录；也可在网页切换")
+    parser.add_argument("--record", action="store_true", help="另存网页手动与 API 查询的完整输入和结果，自动推理不归档")
     parser.add_argument("--dry-run", action="store_true", help="检查本地路径和配置，不加载 GPU、接入相机或写入结果")
     return parser
 

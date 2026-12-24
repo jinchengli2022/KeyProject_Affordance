@@ -53,17 +53,17 @@ async function control(command) {
   try { render(await post('/api/control', command)); notice(''); }
   catch (error) { notice(error.message); }
 }
-async function apply() {
+async function apply(mode) {
   if (applying) return;
   const sent = settingsFromForm();
   applying = true;
   markDirty(dirty);
   try {
-    const data = await post('/api/control', {settings: sent});
+    const data = await post('/api/control', {settings: sent, mode});
     // Do not replace further edits typed while the HTTP request was in flight.
     if (JSON.stringify(settingsFromForm()) === JSON.stringify(sent)) fill(data.settings);
     render(data);
-    notice('设置已应用。');
+    notice(mode === 'once' ? '' : '设置已应用。');
   } catch (error) {
     $('direct-object').checked = !!status?.settings.direct_object;
     notice(error.message);
@@ -122,9 +122,10 @@ function render(data, sampleAt = performance.now()) {
     $('record').disabled = false;
   }
   const recording = data.recording;
-  text('record-status', recording?.enabled ? `已记录 ${recording.saved} 次 · ${recording.directory}` :
-    '最近查询自动保留。开启后另存每一帧的完整输入与结果。');
+  text('record-status', recording?.enabled ? `已另存 ${recording.saved} 次手动或 API 查询 · ${recording.directory}` :
+    '网页手动和 API 查询会进入历史，自动推理仅实时显示。');
   if (status && data.revision < status.revision) return;
+  if (data.history_key && status?.history_key !== data.history_key) window.refreshRecentQueries?.();
   const oldRevision = status?.revision;
   const direct = !!data.settings.direct_object;
   const foreground = data.model.foreground;
@@ -170,11 +171,15 @@ function render(data, sampleAt = performance.now()) {
   text('task-title', direct ? `${data.settings.object} · ${foreground} 直出` : `${data.settings.object} / ${data.settings.action}`);
   text('run', data.running ? '暂停自动推理' : '开始自动推理');
   $('run').disabled = model.state === 'error';
-  $('once').disabled = model.state !== 'ready' || !camera.connected || !!data.busy || data.pending_once;
+  $('once').disabled = model.state !== 'ready' || !camera.connected || applying || data.busy?.trigger === 'web' || data.pending_once;
   let task = data.running ? '自动推理 · 每次读取最新帧' : '自动推理已暂停 · 可切换实时预览';
   if (model.state === 'loading') task = model.message;
   else if (model.state === 'error') task = '请检查页面错误及运行日志';
-  else if (data.busy) task = `正在推理帧 #${data.busy.sequence} · ${data.busy.elapsed_seconds.toFixed(1)} s${data.running ? '' : '（完成后暂停）'}`;
+  else if (data.pending_once) task = '网页手动查询 · 等待取帧或推理';
+  else if (data.busy) {
+    const source = {web: '网页手动', api: 'API', auto: '自动推理'}[data.busy.trigger];
+    task = `${source} · 帧 #${data.busy.sequence} · ${data.busy.elapsed_seconds.toFixed(1)} s`;
+  }
   else if (!camera.connected) task = '等待相机恢复后再读取新帧';
   else if (camera.source === 'image' && result) task = '本地图片检查完成；可修改设置或点击单次推理';
   text('task-status', task);
@@ -183,7 +188,7 @@ function render(data, sampleAt = performance.now()) {
   const errors = [model.error, camera.error, result?.error, recording?.error, data.history_error].filter(Boolean);
   text('error', errors.join('\n')); $('error').hidden = !errors.length;
 }
-document.querySelectorAll('.apply-settings').forEach(b => { b.onclick = apply; });
+document.querySelectorAll('.apply-settings').forEach(b => { b.onclick = () => apply(); });
 $('fridge-door-preset').onclick = event => {
   $('object').value = event.currentTarget.value;
   $('direct-object').checked = true;
@@ -210,7 +215,7 @@ $('reset-prompts').onclick = () => {
   markDirty(); notice('已恢复默认模板，点击“应用设置”后生效。');
 };
 $('run').onclick = () => control({mode: status?.running ? 'pause' : 'run'});
-$('once').onclick = () => control({mode: 'once'});
+$('once').onclick = () => apply('once');
 $('record').onchange = async () => {
   const enabled = $('record').checked;
   recordingPending = true;
@@ -218,7 +223,7 @@ $('record').onchange = async () => {
   try {
     const data = await post('/api/control', {recording: enabled});
     render(data);
-    notice(enabled ? '记录已开启，从下一次识别开始保存输入与输出。' : '记录已关闭，已开始识别的记录仍会保存。');
+    notice(enabled ? '将另存网页手动与 API 查询，自动推理不归档。' : '已停止另存文件，查询历史仍保留。');
   } catch (error) { notice(error.message); $('record').checked = !!status?.recording?.enabled; }
   finally { recordingPending = false; $('record').disabled = false; }
 };
