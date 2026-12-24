@@ -2,7 +2,7 @@
 
 ## 机器人 HTTP 接口
 
-在机器人 Ubuntu 本机运行。网页控制台使用 `127.0.0.1:8804`，程序调用使用 `127.0.0.1:8805`，两个端口由同一个常驻进程管理，共用模型、相机选择、推理队列及查询历史。启动方式见[机器人实时调用](#机器人实时调用)。
+在机器人 Ubuntu 本机运行。网页控制台使用 `127.0.0.1:8804`，程序调用使用 `127.0.0.1:8805`，两个端口由同一个常驻进程管理，共用模型、推理队列及查询历史。HTTP 按物体指定腕部相机，网页单次推理独立选相机。启动方式见[机器人实时调用](#机器人实时调用)。
 
 ```bash
 curl -sS http://127.0.0.1:8805/api/v1/health
@@ -10,9 +10,19 @@ curl -fsS http://127.0.0.1:8805/api/v1/affordance \
   -H 'Content-Type: application/json' -d '{"object":"cup"}' -o result.json
 ```
 
-`GET /api/v1/health` 返回 `ready`、`model`、`camera`、`camera_state` 和 `busy`，不会取图或触发推理。`standby` 表示按需待命。模型已就绪且相机无已知错误或超时时，`ready` 为真。该状态不保证下次取帧成功。
+每次向 `POST /api/v1/affordance` 发送一个仅含 `object` 的 JSON 对象，服务自动选相机和提示词。收到请求后锁定对应相机的同步 RGB-D，等待推理完成后一次返回 JSON。可使用中英文名称。
 
-`POST /api/v1/affordance` 只传 JSON 字段 `object`。支持 `cup`（杯子）、`bottle`（牛奶瓶）、`fridge`（冰箱）。收到请求后锁定首对满足时间要求的 RGB-D，等待推理完成后一次返回 JSON。程序无需安装项目，以下示例只依赖 NumPy 和 Pillow。
+| 请求示例 | 英文名称 | 实际相机 | 模型提示词 | 识别方式 |
+| --- | --- | --- | --- | --- |
+| `{"object":"冰箱"}` | `fridge` | 左腕 | `vertical gap` | 冰箱门缝直出 |
+| `{"object":"牛奶瓶"}` | `bottle` | 左腕 | `bottle` | `grasp` 抓取区域 |
+| `{"object":"水杯"}` | `cup` | 右腕 | `cup` | `grasp` 抓取区域 |
+
+旧名称 `杯子`、`milk bottle`、`refrigerator` 仍可用。冰箱类请求现定位门缝。需要整扇门时可在 8804 网页使用“冰箱门直出”。门缝使用视觉提示词定位竖缝，在存在多条竖缝的画面中可能检出其他缝隙。
+
+`GET /api/v1/health` 的 `api_cameras` 给出三类任务的相机映射。`camera` 与 `camera_state` 表示网页手动选择及其状态，实际 HTTP 查询的相机以本次响应的 `camera` 为准。`ready` 表示模型已加载且订阅进程没有报告异常。`busy` 表示正在采集、排队或推理。健康检查不触发相机采集，不能保证下次取帧成功。
+
+调用方无需安装项目，以下示例只依赖 NumPy 和 Pillow。
 
 ```python
 import base64
@@ -24,7 +34,7 @@ import numpy as np
 from PIL import Image
 
 request = Request("http://127.0.0.1:8805/api/v1/affordance",
-                  data=json.dumps({"object": "杯子"}).encode(),
+                  data=json.dumps({"object": "水杯"}).encode(),
                   headers={"Content-Type": "application/json"})
 with urlopen(request, timeout=120) as response:
     result = json.load(response)
@@ -32,24 +42,26 @@ with urlopen(request, timeout=120) as response:
 rgb = np.array(Image.open(io.BytesIO(base64.b64decode(result["rgb"]["data"]))).convert("RGB"))
 cloud = result["point_cloud"]
 points = np.frombuffer(base64.b64decode(cloud["data"]), dtype="<f4").reshape(cloud["shape"])
-print(result["camera"], cloud["frame_id"], result["detected"], rgb.shape, points.shape)
+print(result["history_key"], result["camera"], cloud["frame_id"], result["detected"], rgb.shape, points.shape)
 ```
 
 | 字段 | 含义 |
 | --- | --- |
 | `success`、`detected` | 成功处理为 true。detected 表示有目标区域掩膜，区域内可能没有有效深度。 |
-| `object`、`action`、`result_mode` | 实际提示词、操作与模式。冰箱门直出时 action 为 null。 |
+| `requested_object`、`history_key` | 调用方提供的名称及 8804 历史记录编号。历史写入失败时编号为 null。 |
+| `object`、`action`、`result_mode` | 实际提示词、操作与模式。冰箱门缝直出时 action 为 null。 |
 | `camera`、`sequence` | 实际相机和本次服务中的帧号。 |
 | `requested_ns`、`color_stamp_ns`、`depth_stamp_ns` | 请求、彩色图和深度图的机器人时间戳，单位为纳秒。 |
 | `inference_time` | 模型推理秒数，不含取帧、排队和数据传输。 |
 | `rgb` | `encoding=jpeg`，包含 width、height 和 Base64 编码的 data。解码后为与网页一致的叠加图。 |
 | `point_cloud` | `encoding=float32_le`，data 为 Base64 编码的连续小端 float32 数组。shape 为 `[N,6]`，fields 为 `[x,y,z,r,g,b]`。相机光学坐标以米计，原色 RGB 为 0–255。空点云形状为 `[0,6]`。 |
 
-在 8804 网页左侧“图像来源”选择头部、左腕或右腕，下一次网页或 API 请求即使用所选相机。选择对所有调用方生效，刷新页面保留，服务重启默认回到头部。切换清空旧画面，历史仍可查看。取帧、排队或推理中禁止切换。调用方应根据本次响应的 `camera` 和 `point_cloud.frame_id` 选择坐标变换。
+在 8804 打开“查询历史 → 最近查询 → API”，可按物体、相机或响应中的 `history_key` 搜索。选中记录后可查看同帧叠加图、原图和掩膜，点击“下载 API 结果（含点云）”用该帧保存的数据重建 JSON，无需重新取帧或推理。此功能适用于更新后完成的 API 查询，空掩膜也可查到。网页的手动相机、表单和当前图像不受 API 请求影响。
+
+调用方应根据响应的 `camera` 和 `point_cloud.frame_id` 选择坐标变换。
 
 | camera | 来源 | 本机实测点云坐标系 |
 | --- | --- | --- |
-| `head` | 头部 | `head_wide_cam_color_optical_frame` |
 | `left_wrist` | 左腕 | `left_arm_wide_cam_depth_optical_frame` |
 | `right_wrist` | 右腕 | `right_arm_wide_cam_depth_optical_frame` |
 
@@ -78,7 +90,7 @@ print(rgb.shape, point_cloud.shape)
 
 | 返回顺序 | 类型与形状 | 内容 |
 | --- | --- | --- |
-| 1. `rgb` | `uint8`，`(H, W, 3)` | 对应本次查询的网页结果图。原始画面上叠加区域染色，通道顺序为 RGB。冰箱门保留实例分色和编号。 |
+| 1. `rgb` | `uint8`，`(H, W, 3)` | 对应本次查询的网页结果图。原始画面上叠加区域染色，通道顺序为 RGB。冰箱门缝保留实例分色和编号。 |
 | 2. `point_cloud` | `float32`，`(N, 6)` | 对应网页勾选“仅显示可供性区域”或“仅显示物体实例”后下载的实测点。每行是 `[X, Y, Z, R, G, B]`。 |
 
 前三列为相机光学坐标，单位米，X 向右、Y 向下、Z 向前。后三列为采集图像的原色，数值 0–255。点云按像素行序排列，逐实例剔除无效深度、离群点和孤立点，不包含“稠密预览”估算的点。多扇门合并成一个点云。未识别到目标时仍返回结果图，点云形状为 `(0, 6)`。区域内没有可用深度时也会得到空点云。
@@ -95,15 +107,11 @@ xyz = point_cloud[:, :3]                       # 米
 colors = point_cloud[:, 3:].astype(np.uint8)  # RGB
 ```
 
-| object | 物体提示词 | 识别方式 |
-| --- | --- | --- |
-| 冰箱、冰箱门、fridge、refrigerator | `refrigerator door` | 门面实例直出，`action=None` |
-| 杯子、cup | `cup` | `grasp` 抓握区域 |
-| 牛奶瓶、bottle、milk bottle | `bottle` | `grasp` 抓握区域 |
+两种 Python 封装遵循[相同的物体与相机映射](#机器人-http-接口)。
 
-机器人本机的模型与 ROS 2 进程常驻。相机显示“按需待命”时，可直接点击“单次推理”或调用 API。查看状态、历史或同帧结果不会取新图。每次点击“单次推理”或调用 API 取一对同步 RGB-D。并发请求可共享满足各自时间条件的同一帧。连续 3 秒没有取帧请求时会解除本项目的图像和内参订阅，下次取帧可能需要等待 ROS 2 重新连接。待命状态不表示相机硬件已经过检查。
+机器人本机的模型与 ROS 2 进程常驻。相机显示“按需待命”时，可直接点击“单次推理”或调用 API。查看状态、历史或同帧结果不会取新图。每次点击“单次推理”或调用 API 取一对同步 RGB-D。同一相机的并发请求可共享满足各自时间条件的同一帧，不同相机分开采集。连续 3 秒没有取帧请求时会解除本项目的图像和内参订阅，下次取帧可能需要等待 ROS 2 重新连接。待命状态不表示相机硬件已经过检查。
 
-服务在接到请求后，取首对 RGB 和深度采集时间均不早于请求的同步帧，先固定帧再排队推理。相机传输和采样间隔会带来等待，10 秒内无符合条件的配对帧会抛出 `TimeoutError`。网页和 Python 共用相机、模型和查询队列。网页填好物体与操作，直接点击“单次推理”即可按当前表单识别。API 仍只传 `object`，不改变网页设置、当前输入和结果。
+服务在接到请求后，取首对 RGB 和深度采集时间均不早于请求的同步帧，先固定帧再排队推理。相机传输和采样间隔会带来等待，10 秒内无符合条件的配对帧会抛出 `TimeoutError`。网页和 Python 共用模型和查询队列。网页填好物体与操作，直接点击“单次推理”即可按当前表单识别。API 仍只传 `object`，不改变网页设置、当前输入和结果。
 
 在“查询历史 → 最近查询”按“网页手动”或“API”筛选，各保留最近 100 条。API 新结果会加入打开的列表，当前回看的图像保持不变。
 

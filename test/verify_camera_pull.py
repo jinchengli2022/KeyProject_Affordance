@@ -134,8 +134,9 @@ def verify(folder):
                 wait_for(lambda: len(app.live_waiters) == 2)
                 app.camera.gate.set()
                 result = api.result()
-                assert result["sequence"] == 5 and result["camera"] == "left_wrist" and all(p.result() for p in previews)
-                assert len(calls) == 5
+                assert result["sequence"] == 5 and result["camera"] == "right_wrist" and all(p.result() for p in previews)
+                assert [r[2] for r in calls[4:]] == ["right_wrist", "left_wrist"]
+                assert camera()["sequence"] == 6 and app.web_frame.sequence == 4
             for mode in ("run", "pause"):
                 try:
                     app.control({"mode": mode})
@@ -154,6 +155,28 @@ def verify(folder):
                 assert camera()["state"] == "timeout"
             app.camera.gate.set()
             assert read("/api/live.jpg") and camera()["state"] == "online"
+            # Three simultaneous requests use two captures, even with the browser on the head.
+            query(url, "/api/control", {"camera": "head"})
+            before = len(calls)
+            app.camera.gate.clear()
+            with ThreadPoolExecutor(3) as pool:
+                names = ("冰箱", "牛奶瓶", "水杯")
+                futures = [pool.submit(query, api_url, "/api/v1/affordance", {"object": name}) for name in names]
+                wait_for(lambda: len(app.awaiting_frame) == 3)
+                app.camera.gate.set()
+                gap, milk, cup = [f.result() for f in futures]
+            assert gap["camera"] == milk["camera"] == "left_wrist" and cup["camera"] == "right_wrist"
+            assert gap["sequence"] == milk["sequence"] != cup["sequence"]
+            assert gap["object"] == "vertical gap" and gap["action"] is None
+            assert (milk["object"], cup["object"]) == ("bottle", "cup") and milk["action"] == cup["action"] == "grasp"
+            assert camera()["id"] == "head" and camera()["device"] is None
+            assert len({r["history_key"] for r in (gap, milk, cup)}) == 3
+            for name, result in zip(names, (gap, milk, cup)):
+                assert result["requested_object"] == name
+                saved = query(url, f'/api/history/{result["history_key"]}/affordance.json')
+                assert saved == result
+            assert len(calls) == before + 2
+            print("冰箱门缝、牛奶瓶和水杯并发取帧、相机隔离和历史响应一致")
             print("状态轮询零取帧、单次新帧、预览免深度、并发共享、拒绝自动控制及超时恢复通过")
         finally:
             web.shutdown()

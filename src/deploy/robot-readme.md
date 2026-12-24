@@ -10,7 +10,7 @@ bash scripts/infer_realman_on_robot_optimized.sh start
 bash scripts/infer_realman_on_robot_optimized.sh status
 ```
 
-打开 [8804 网页](http://127.0.0.1:8804) 可切换头部、左腕和右腕。网页与程序共用当前选择，重启后恢复头部。其他程序从 8805 获取 JSON，包含 Base64 编码的 JPEG 叠加图与小端 float32 区域点云。详见 [HTTP 接口与解码示例](API/README.md#机器人-http-接口)。
+打开 [8804 网页](http://127.0.0.1:8804) 可切换头部、左腕和右腕。网页手动选择与 API 分开，重启后网页恢复头部。其他程序从 8805 获取 JSON，包含 Base64 编码的 JPEG 叠加图与小端 float32 区域点云。详见 [HTTP 接口与解码示例](API/README.md#机器人-http-接口)。
 
 ```bash
 curl -sS http://127.0.0.1:8805/api/v1/health
@@ -28,7 +28,7 @@ rgb, point_cloud = get_affordance(object="杯子")
 print(rgb.shape, point_cloud.shape)
 ```
 
-传入物体名字符串即可。冰箱走门面实例直出，杯子和牛奶瓶分别使用 `cup / grasp` 与 `bottle / grasp`。同一对 RGB-D 返回两个 NumPy 数组。
+传入物体名字符串即可。冰箱用左腕 `vertical gap` 直出门缝，牛奶瓶用左腕 `bottle / grasp`，水杯用右腕 `cup / grasp`。同一对 RGB-D 返回两个 NumPy 数组。
 
 - `rgb` 是网页显示的叠加结果，形状为 `(H, W, 3)`，类型为 `uint8`，颜色顺序为 RGB。
 - `point_cloud` 对应网页的识别区域实测点云。形状为 `(N, 6)`，类型为 `float32`，每行是相机光学坐标 `X, Y, Z`（米）和原色 `R, G, B`（0–255）。无可用点时返回 `(0, 6)`。
@@ -60,7 +60,7 @@ bash scripts/infer_realman_on_robot_optimized.sh stop
 
 原版与优化版在加载模型前检查项目私有的 Triton 缓存。发现空文件或损坏的 JSON 时，按缓存目录移到 `.runtime/home/.cache/triton_backup_时间戳/`，下次用到相应算子时自动重新编译。首次推理可能变慢。打开“运行日志”搜索 `Triton` 可查看检查和备份位置。 `--dry-run` 不会移动文件。
 
-在网页顶部打开“查询历史”，按来源、物体、操作或日期查找，选择一条记录查看原图、叠加图、掩膜和判断详情。“运行日志”可搜索和复制当前显示的内容。
+在网页顶部打开“查询历史”，筛选“API”，按物体、相机、操作、日期或 `history_key` 查找，选择一条记录查看原图、叠加图、掩膜和判断详情。“运行日志”可搜索和复制当前显示的内容。
 
 `data/runs/history.sqlite3` 保留最近查询、配对深度和最近 500 条日志，重启后仍可查看。“旧版历史”保留更新前的自动和单次记录，旧版单次无法区分来源。勾选“另存查询文件”或用 `start --record` 将网页手动及 API 查询长期保存到“查询归档”，原逐帧文件也在这里。要单独保留画面上的一帧，可点击“保存本次结果”，在“手动保存”中查看。
 

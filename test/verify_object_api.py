@@ -44,11 +44,13 @@ def stream(app):
     while not app.stop.wait(0.03):
         # Deliver a stale pair followed by two new ones before the HTTP thread can wake.
         with app.condition:
+            camera = app.awaiting_frame[0].camera_id if app.awaiting_frame else app.camera_id
             for offset in (10**9, 0, 0):
                 seq = app.sequence + 1
                 ts = time.time_ns()
                 meta = dict(color_stamp_ns=ts, depth_stamp_ns=ts - offset, color_frame_id="color",
-                            depth_frame_id="color", depth_unit_m=0.001, camera=dict(color_info=info, depth_info=info))
+                            depth_frame_id="color", depth_unit_m=0.001,
+                            camera=dict(id=camera, color_info=info, depth_info=info))
                 image = Image.new("RGB", (48, 32), (seq % 256,) * 3)
                 depth = Image.fromarray(np.full((32, 48), 1000 + seq, np.uint16))
                 app.receive(meta, encode_image(image), 0, encode_image(depth, "PNG"))
@@ -74,11 +76,12 @@ def verify(folder):
             stats = app.status()["inference_timing"]
             assert stats["count"] == 3 and stats["latest"]["trigger"] == "api"
             assert abs(stats["average_seconds"] - 0.09) < 1e-9
-            for r, target in zip(results, ("refrigerator door", "cup", "bottle")):
+            for r, target in zip(results, ("vertical gap", "cup", "bottle")):
                 seq = r["sequence"]
                 assert seq % 3 == 2 and min(r["color_stamp_ns"], r["depth_stamp_ns"]) >= r["requested_ns"]
                 assert r["object"] == target
-                assert r["action"] == (None if target == "refrigerator door" else "grasp")
+                assert r["action"] == (None if target == "vertical gap" else "grasp")
+                assert r["camera"] == ("right_wrist" if target == "cup" else "left_wrist")
                 assert r["rgb"][0, 0, 0] == seq % 256 and r["depth"][0, 0] == 1000 + seq
                 assert r["mask"].sum() == 1 and r["mask"].dtype == bool
                 np.testing.assert_allclose(r["xyz"], [[0, 0, (1000 + seq) * .001]], rtol=1e-6)

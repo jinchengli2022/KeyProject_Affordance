@@ -65,7 +65,7 @@ function renderTask({revision, model, busy, pending_once, input, result}) {
   else if (processing) task = `第 ${busy.sequence} 帧 · 正在推理`;
   else if (pending_once) task = input ? '输入已就绪，等待推理' : '正在获取输入图像…';
   else if (loading) task = `第 ${result.sequence} 帧 · 正在显示结果`;
-  else if (busy?.trigger === 'api') task = `API 正在处理第 ${busy.sequence} 帧`;
+  else if (busy?.trigger === 'api') task = `API 正在处理${status.camera.choices[busy.camera]}第 ${busy.sequence} 帧`;
   else if (result) task = `第 ${result.sequence} 帧 · 推理耗时 ${result.seconds.toFixed(3)} s`;
   $('task-elapsed').hidden = !active && busy?.trigger === 'api';
   if (!shown) text('result-placeholder', loading ? '正在显示结果…' : processing ? '正在推理…' :
@@ -180,7 +180,7 @@ function renderCamera(camera) {
     button.setAttribute('aria-pressed', button.dataset.camera === camera.id);
     button.disabled = switchingCamera || applying || camera.in_use;
   }
-  text('camera-note', switchingCamera ? '正在切换相机…' : '网页与 API 共用所选相机');
+  text('camera-note', switchingCamera ? '正在切换相机…' : '仅用于网页手动推理，API 按物体选腕部相机');
 }
 function render(data) {
   if (status && data.session !== status.session) {

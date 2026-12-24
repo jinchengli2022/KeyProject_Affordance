@@ -20,7 +20,7 @@ from ..paths import PROJECT
 from .history import History
 from .pointcloud import INSTANCE_COLORS, cloud_packet
 from .prompts import validate_settings
-from .snapshot import object_settings, snapshot_result
+from .snapshot import ROUTES, object_settings, snapshot_result
 
 WEB = Path(__file__).with_name("web")
 STALE_SECONDS = 3
@@ -65,6 +65,8 @@ class Query:
     trigger: str
     settings: dict
     revision: int
+    camera_id: str
+    requested_object: str | None = None
     requested_ns: int = field(default_factory=time.time_ns)
     future: Future = field(default_factory=Future)
 
@@ -91,6 +93,7 @@ class Runtime:
         self.live_waiters = {}
         self.web_frame = None
         self.capture_kind = None
+        self.capture_id = None
         self.capture_timeout = None
         self.snapshots = deque()
         self.traffic = deque(maxlen=300)
@@ -127,21 +130,25 @@ class Runtime:
         now = time.monotonic()
         with self.condition:
             self.sequence += 1
-            self.frame = Frame(self.sequence, metadata, jpeg, now, datetime.now(timezone.utc).isoformat(), depth_png)
-            self.capture_timeout = None
-            for waiter, needs_depth in list(self.live_waiters.items()):
-                if not needs_depth or depth_png is not None:
-                    waiter.set_result(self.frame)
-                    del self.live_waiters[waiter]
+            frame = Frame(self.sequence, metadata, jpeg, now, datetime.now(timezone.utc).isoformat(), depth_png)
+            source = metadata["camera"].get("id", "head")
+            # The browser's preview, last device and intrinsics belong to its own camera.
+            if source == self.camera_id:
+                self.frame = frame
+                self.capture_timeout = None
+                self.traffic.append((now, size))
+                for waiter, needs_depth in list(self.live_waiters.items()):
+                    if not needs_depth or depth_png is not None:
+                        waiter.set_result(frame)
+                        del self.live_waiters[waiter]
             # Pin the first matching pair in the capture thread. A burst of frames must
             # not replace it while the HTTP thread is waiting to run.
             if self.awaiting_frame and depth_png is not None:
                 stamp = min(metadata["color_stamp_ns"], metadata["depth_stamp_ns"])
                 for query in self.awaiting_frame.copy():
-                    if stamp >= query.requested_ns:
-                        self.enqueue(self.frame, query)
+                    if source == query.camera_id and stamp >= query.requested_ns:
+                        self.enqueue(frame, query)
                         self.awaiting_frame.remove(query)
-            self.traffic.append((now, size))
             while self.traffic and now - self.traffic[0][0] > 5:
                 self.traffic.popleft()
             self.camera_error = None
@@ -162,24 +169,29 @@ class Runtime:
     def pull_frames(self, stream):
         while not self.stop.is_set():
             with self.condition:
-                self.capture_kind = None
+                self.capture_id = self.capture_kind = None
                 self.condition.wait_for(lambda: self.stop.is_set() or self.awaiting_frame
                                         or self.live_waiters)
                 if self.stop.is_set():
                     return
-                rgbd = bool(self.awaiting_frame or any(self.live_waiters.values()))
+                first = self.awaiting_frame[0] if self.awaiting_frame else None
+                self.capture_id = first.camera_id if first else self.camera_id
+                rgbd = first is not None or any(self.live_waiters.values())
                 self.capture_kind = "rgbd" if rgbd else "rgb"
                 # Reject delayed images before PNG encoding. receive() checks each
                 # individual query again if new callers arrived during this read.
-                since = (self.awaiting_frame[0].requested_ns if self.awaiting_frame
+                since = (first.requested_ns if first
                          else time.time_ns() - STALE_SECONDS * 1_000_000_000)
                 deadline = time.monotonic() + STALE_SECONDS
-            packet = self.camera.take(stream, rgbd, since, deadline, self.camera_id)
+            packet = self.camera.take(stream, rgbd, since, deadline, self.capture_id)
             if packet is not None:
                 self.receive(*packet)
             else:
                 with self.condition:
-                    self.capture_timeout = self.capture_kind
+                    if self.capture_id == self.camera_id:
+                        self.capture_timeout = self.capture_kind
+                    # Give the other wrist a turn before retrying a missing stream.
+                    self.awaiting_frame.sort(key=lambda q: q.camera_id == self.capture_id)
 
     def log(self, message):
         timestamp = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S")
@@ -221,12 +233,12 @@ class Runtime:
     def snapshot(self, command, *, details=False):
         if not isinstance(command, dict) or set(command) != {"object"}:
             raise ValueError("请求只需提供 object")
-        settings = object_settings(command["object"], self.defaults["prompts"])
+        camera_id, settings = object_settings(command["object"], self.defaults["prompts"])
 
         with self.condition:
             if self.model_state != "ready" or self.stop.is_set():
                 raise RuntimeError("模型尚未就绪")
-            query = self.request_frame("api", settings)
+            query = self.request_frame("api", settings, camera_id, command["object"].strip())
         return snapshot_result(query.future.result(), query.requested_ns, details=details)
 
     def enqueue(self, frame, query):
@@ -237,9 +249,9 @@ class Runtime:
         self.snapshots.append((frame, query))
         self.condition.notify_all()
 
-    def request_frame(self, trigger, settings):
+    def request_frame(self, trigger, settings, camera_id, requested_object=None):
         """Called under the condition lock. Capture before waiting for the shared GPU."""
-        query = Query(trigger, deepcopy(settings), self.revision)
+        query = Query(trigger, deepcopy(settings), self.revision, camera_id, requested_object)
         if trigger == "web" and not getattr(self.args, "realman_local", False):
             if not self.frame or (not self.args.source_image and
                                   time.monotonic() - self.frame.received >= STALE_SECONDS):
@@ -254,7 +266,7 @@ class Runtime:
             self.awaiting_frame.remove(query)
             if self.stop.is_set() or self.model_state == "error":
                 raise RuntimeError(self.model_error or "服务正在停止")
-            raise TimeoutError(f"10 秒内未收到采集时间符合要求的{CAMERAS[self.camera_id]} RGB-D 配对帧")
+            raise TimeoutError(f"10 秒内未收到采集时间符合要求的{CAMERAS[camera_id]} RGB-D 配对帧")
         return query
 
     def inference_loop(self):
@@ -275,7 +287,8 @@ class Runtime:
                     record_this = self.recording
                     self.inference_count += 1
                     inference_id = self.inference_count
-                    self.busy = {"trigger": trigger, "sequence": frame.sequence, "object": settings["object"],
+                    self.busy = {"trigger": trigger, "sequence": frame.sequence, "camera": query.camera_id,
+                                 "object": settings["object"],
                                  "action": settings["action"], "started": time.monotonic()}
                 started = time.monotonic()
                 try:
@@ -303,7 +316,7 @@ class Runtime:
                     if failure:
                         raise failure
                     query.future.set_result(item)
-                    origin = "API" if trigger == "api" else "网页手动"
+                    origin = f"API · {CAMERAS[query.camera_id]}" if trigger == "api" else "网页手动"
                     task = (f"{self.foreground_name} 物体直出 · {settings['object']}" if settings["direct_object"]
                             else f"{settings['object']} / {settings['action']}")
                     self.log(f"{origin} · 帧 {frame.sequence} · {task} · "
@@ -403,6 +416,8 @@ class Runtime:
                 item["info"]["foreground_url"] = f"/api/result/{result_id}/foreground.jpg"
             if query:
                 item["info"]["requested_ns"] = query.requested_ns
+                if query.requested_object:
+                    item["info"]["requested_object"] = query.requested_object
             if trigger != "api" and revision == self.revision:
                 self.web_frame = frame
                 self.results[result_id], self.latest_id = item, result_id
@@ -412,9 +427,10 @@ class Runtime:
         # History uses the same encoded images, outside the live camera/status lock.
         try:
             key = f"{self.session}-{result_id}"
-            self.history.add(key, item, self.details(item))
-            with self.condition:
-                self.history_key = key
+            if self.history.add(key, item, self.details(item)):
+                item["history_key"] = key
+                with self.condition:
+                    self.history_key = key
         except (TypeError, ValueError) as exc:
             self.history.error = f"无法序列化历史结果 · {exc}"
             self.log(self.history.error)
@@ -455,7 +471,7 @@ class Runtime:
                 task = "物体直出" if updated["direct_object"] else updated["action"]
                 events.append(f"应用查询 · {updated['object']} / {task}")
             if mode == "once":
-                self.request_frame("web", self.settings)
+                self.request_frame("web", self.settings, self.camera_id)
                 events.append("请求单次推理")
             self.condition.notify_all()
         if events:
@@ -469,8 +485,9 @@ class Runtime:
             now = time.monotonic()
             age = now - self.frame.received if self.frame else None
             connected = self.frame and (self.args.source_image or age < STALE_SECONDS) and not self.camera_error
+            request = self.capture_kind if self.capture_id == self.camera_id else None
             state = ("error" if self.camera_error else "online" if connected else
-                     "timeout" if self.capture_timeout else "waiting" if self.capture_kind or not self.on_demand
+                     "timeout" if self.capture_timeout else "waiting" if request or not self.on_demand
                      else "standby")
             samples = list(self.traffic)
             span = samples[-1][0] - samples[0][0] if len(samples) > 1 else 0
@@ -490,11 +507,11 @@ class Runtime:
                            "choices": CAMERAS if self.on_demand else {},
                            "in_use": self.camera_in_use(),
                            "on_demand": self.on_demand, "state": state,
-                           "request": self.capture_kind, "timeout": self.capture_timeout,
+                           "request": request, "timeout": self.capture_timeout,
                            "has_depth": bool(self.frame and self.frame.depth_png is not None),
                            "fps": (len(samples) - 1) / span if span and connected else 0,
                            "mbps": sum(n for _, n in samples[1:]) * 8 / span / 1e6 if span and connected else 0,
-                           "sequence": self.sequence, "received_age_seconds": age,
+                           "sequence": self.frame.sequence if self.frame else 0, "received_age_seconds": age,
                            "capture_ms": self.frame.capture_ms if self.frame else None,
                            "jpeg_kb": len(self.frame.jpeg) / 1000 if self.frame else 0,
                            "device": self.frame.metadata["camera"] if self.frame else None,
@@ -523,6 +540,25 @@ class Runtime:
     def result(self, result_id):
         with self.condition:
             return self.results.get(result_id)
+
+    def history_response(self, key):
+        """Rebuild the API response from the saved frame without another capture or prediction."""
+        data = self.history.read(key, "result.json")
+        if not data or not data["result"].get("requested_object") or data["result"].get("error"):
+            return None
+        info = data["result"]
+        def read(name):
+            return self.history.read(key, name)
+
+        def mask(name):
+            return np.asarray(Image.open(io.BytesIO(read(name))), dtype=bool)
+
+        frame = Frame(info["sequence"], data["camera"], read("input.jpg"), 0, info["received_at"], read("depth.png"))
+        prediction = {"mask": mask("mask.png"),
+                      "instance_masks": [mask(entry["file"]) for entry in data.get("instances", [])]}
+        item = {"frame": frame, "info": info, "history_key": key, "prediction": prediction,
+                "image": Image.open(io.BytesIO(frame.jpeg)).convert("RGB"), "overlay": read("overlay.jpg")}
+        return snapshot_result(item, info["requested_ns"])
 
     def details(self, item):
         direct = item["prediction"]["result_mode"].endswith("_direct")
@@ -671,8 +707,9 @@ def make_server(runtime, *, api=False):
                         return self.send({"error": "Not found"}, status=404)
                     state = runtime.status()
                     camera, model = state["camera"], state["model"]["state"]
-                    return self.send({"ready": model == "ready" and camera["state"] not in ("error", "timeout"),
+                    return self.send({"ready": model == "ready" and not camera["error"],
                                       "model": model, "camera": camera["id"], "camera_state": camera["state"],
+                                      "api_cameras": {obj: route[0] for obj, route in ROUTES.items()},
                                       "busy": camera["in_use"]})
                 if path in ("/", "/app.js", "/frames.js", "/history.js", "/pointcloud.js",
                             "/style.css", "/fonts/live-ui.woff"):
@@ -699,7 +736,10 @@ def make_server(runtime, *, api=False):
                         self.send({"error": str(exc)}, status=400)
                 elif path.startswith("/api/history/"):
                     parts = path.split("/")
-                    data = runtime.history.read(*parts[3:]) if len(parts) == 5 else None
+                    if len(parts) == 5 and parts[4] == "affordance.json":
+                        data = runtime.history_response(parts[3])
+                    else:
+                        data = runtime.history.read(*parts[3:]) if len(parts) == 5 else None
                     if data is None:
                         self.send({"error": "此记录不存在或已过期，请刷新历史列表"}, status=404)
                     elif isinstance(data, dict):

@@ -22,8 +22,8 @@
     <aside>
       <section>
         <span class="eyebrow">图像来源</span><h2 id="source-title">相机</h2>
-        <div id="camera-switch" role="group" aria-label="切换网页和 API 的相机" hidden></div>
-        <p id="camera-note" hidden>网页与 API 共用所选相机</p>
+        <div id="camera-switch" role="group" aria-label="切换网页手动推理相机" hidden></div>
+        <p id="camera-note" hidden>仅用于网页手动推理</p>
         <p class="connection"><span id="camera-dot" class="dot"></span><span id="camera-status">等待相机</span></p>
         <dl class="device"><dt>相机</dt><dd id="device-name">—</dd><dt id="serial-label">序列号</dt><dd id="serial">—</dd>
           <dt>分辨率</dt><dd id="resolution">—</dd><dt>模型</dt><dd id="model-description">—</dd></dl>
@@ -170,7 +170,7 @@
           <button id="history-refresh" class="secondary">刷新</button>
         </div>
         <div class="history-tools">
-          <input type="search" id="history-search" aria-label="搜索历史" placeholder="搜索物体、操作或日期">
+          <input type="search" id="history-search" aria-label="搜索历史" placeholder="搜索物体、相机或记录编号">
           <select id="history-filter" aria-label="筛选查询">
             <option value="">全部</option><option value="web">网页手动</option><option value="api">API</option>
             <option value="hit">有结果</option><option value="empty">空掩膜</option><option value="error">失败</option>

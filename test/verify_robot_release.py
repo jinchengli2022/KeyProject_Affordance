@@ -106,10 +106,11 @@ def check_live(script, port):
                 subprocess.run(["bash", script, "status"], check=True)
                 from API import get_affordance, get_affordance_details
                 os.environ["AFFORDANCE_API_PORT"] = str(port + 1)
-                for name, target in (("冰箱", "refrigerator door"), ("杯子", "cup"), ("牛奶瓶", "bottle")):
+                for name, target in (("冰箱", "vertical gap"), ("牛奶瓶", "bottle"), ("水杯", "cup")):
                     r = get_affordance_details(object=name)
                     assert min(r["color_stamp_ns"], r["depth_stamp_ns"]) >= r["requested_ns"]
                     assert r["object"] == target and r["action"] == (None if name == "冰箱" else "grasp")
+                    assert r["camera"] == ("right_wrist" if name == "水杯" else "left_wrist")
                     assert r["mask"].shape == r["depth"].shape == r["rgb"].shape[:2]
                     assert r["xyz"].shape[1] == 3
                     current = json.loads(read("/api/status"))
@@ -119,6 +120,8 @@ def check_live(script, port):
                         "trigger": "api", "sequence": r["sequence"], "seconds": r["seconds"]}
                     latest = json.loads(read("/api/history"))["items"][0]
                     assert latest["trigger"] == "api" and latest["sequence"] == r["sequence"]
+                    assert r["history_key"] == latest["key"] and latest["camera"] == r["camera"]
+                    assert latest["requested_object"] == name and current["camera"]["id"] == "head"
                     print(name, r["sequence"], r["result_mode"], int(r["mask"].sum()), r["seconds"], flush=True)
                 assert r["sequence"] == 6
                 import io
