@@ -13,7 +13,7 @@
     const date = new Date(entry.time);
     const time = date.toLocaleDateString('sv-SE') + ' ' + date.toLocaleTimeString('zh-CN', {hour12: false});
     const target = entry.requested_object && (direct ? '冰箱门缝' : {bottle: '牛奶瓶', cup: '水杯'}[entry.object]);
-    const task = [target, entry.object, direct ? '物体直出' : entry.action, entry.bottle_message].filter(Boolean).join(' · ');
+    const task = [target, entry.object, direct ? '物体直出' : entry.action, entry.bottle_message, entry.gap_message].filter(Boolean).join(' · ');
     const outcome = entry.error ? 'error' : entry.mask_pixels ? 'hit' : 'empty';
     const model = entry.model === 'sam3' ? 'SAM 3' : entry.model.toUpperCase();
     const source = labels[entry.trigger] || $('history-source').selectedOptions[0].textContent;
@@ -114,7 +114,7 @@
       }));
       text('history-json', JSON.stringify({history_key: item.key, requested_object: item.requested_object,
         camera: item.camera, settings: data.settings, timing: data.timing, forward_calls: data.forward_calls,
-        instances: data.instances, foreground_decisions: data.foreground_decisions,
+        instances: data.instances, fridge_gap: data.fridge_gap, foreground_decisions: data.foreground_decisions,
         function_decisions: data.function_decisions, bottle_body: data.bottle_body, requests: data.requests}, null, 2));
       $('history-details').open = false;
       $('history-preview').hidden = false;

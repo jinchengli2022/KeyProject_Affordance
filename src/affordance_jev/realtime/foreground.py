@@ -9,6 +9,20 @@ from ..common import read, write
 from .worker_service import serve
 
 
+def left_wrist_gap(masks):
+    """Check each seam where it passes above the jaws in the aligned left D405G view."""
+    _, height, width = masks.shape
+    # Measured on the 1280 × 720 left wrist image. Scale with the full frame.
+    row = int(height * 324 / 720)
+    center, radius = width * 683 / 1280, width * 70 / 1280
+    checks = []
+    for mask in masks:
+        xs = np.flatnonzero(mask[row])
+        x = float(np.median(xs)) if xs.size else None
+        checks.append({"row": row, "median_x": x, "above_gripper": x is not None and abs(x - center) <= radius})
+    return checks
+
+
 def select_instances(scores, masks, boxes, shape, selection, source="sam3"):
     """Select original-resolution masks without partitioning overlapping instances."""
     scores = np.asarray(scores).reshape(-1)
@@ -16,8 +30,12 @@ def select_instances(scores, masks, boxes, shape, selection, source="sam3"):
     boxes = np.asarray(boxes).reshape(len(scores), 4)
     if not np.isfinite(scores).all() or not np.isfinite(boxes).all():
         raise ValueError("前景模型返回了非有限分数或边界框")
-    eligible = [i for i, mask in enumerate(masks) if mask.any()]
-    if selection == "highest_score":
+    if selection == "left_wrist_gap":
+        checks = left_wrist_gap(masks)
+        eligible = [i for i, check in enumerate(checks) if check["above_gripper"]]
+    else:
+        eligible = [i for i, mask in enumerate(masks) if mask.any()]
+    if selection in ("highest_score", "left_wrist_gap"):
         selected = [max(eligible, key=lambda i: scores[i])] if eligible else []
     elif selection == "union":
         selected = eligible
@@ -30,18 +48,23 @@ def select_instances(scores, masks, boxes, shape, selection, source="sam3"):
                 "bbox_xyxy": boxes[i].tolist()} for i, (score, mask) in enumerate(zip(scores, masks))]
     decisions = [{"region_id": i + 1, "selected": i in selected, "score": float(score),
                   "source": source, "rule": selection} for i, score in enumerate(scores)]
+    if selection == "left_wrist_gap":
+        for decision, check in zip(decisions, checks):
+            decision.update(check)
     return {"foreground": foreground, "regions": regions, "decisions": decisions}
 
 
-def prediction(source, path, config, prompt, direct_object, start, shape, scores, masks, boxes):
-    selection = "union" if direct_object else config["selection"]
+def prediction(source, path, config, prompt, direct_object, start, shape, scores, masks, boxes, *,
+               direct_selection="union"):
+    selection = direct_selection if direct_object else config["selection"]
     selected = select_instances(scores, masks, boxes, shape, selection, source)
     if direct_object:
         instances = []
-        for score, mask, box in zip(scores, masks, boxes):
+        for decision, score, mask, box in zip(selected["decisions"], scores, masks, boxes):
+            if not decision["selected"]:
+                continue
             y, x = np.nonzero(mask)
-            if y.size:
-                instances.append((float(y.mean()), float(x.mean()), float(score), box.tolist(), mask))
+            instances.append((float(y.mean()), float(x.mean()), float(score), box.tolist(), mask))
         instances.sort(key=lambda entry: entry[:2])
         selected["instances"] = [
             {"id": i, "score": score, "bbox_xyxy": box, "centroid_xy": [cx, cy],

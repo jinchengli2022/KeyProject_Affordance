@@ -22,6 +22,7 @@ def summary(key, details):
         "object": result["object"], "action": result.get("action"), "sequence": result["sequence"],
         "requested_object": result.get("requested_object"),
         "bottle_message": result.get("bottle_message"),
+        "gap_message": result.get("gap_message"),
         "camera": details.get("camera", {}).get("camera", {}).get("id"),
         "seconds": result["seconds"], "mask_pixels": result["mask_pixels"], "error": result.get("error"),
         "mode": result.get("result_mode", "functional"), "trigger": result.get("trigger"),

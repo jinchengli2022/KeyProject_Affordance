@@ -19,8 +19,9 @@ textarea { display: block; width: 100%; resize: vertical; min-height: 76px; padd
 input:focus, select:focus, textarea:focus { outline: 2px solid #a5d2b9; outline-offset: 1px; }
 label { line-height: 1.5; }
 #query-section .primary { width: 100%; margin-top: 16px; }
-.object-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:12px 0 7px; }
+.object-heading { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; margin:12px 0 7px; }
 .object-heading label { margin:0; }
+.object-heading:has(#fridge-gap-preset:not([hidden])) label { flex-basis:100%; }
 .object-heading button { padding:5px 9px; color:var(--green); }
 .dirty-state { font-size: 12px; margin-top: 10px; color: var(--green); }
 .prompt-section { margin-top: 30px; background: white; padding: 22px; border: 1px solid var(--line); border-radius: 10px; }

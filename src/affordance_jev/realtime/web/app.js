@@ -14,6 +14,7 @@ function markDirty(value = true) {
   document.querySelectorAll('.apply-settings').forEach(b => { b.disabled = !initialized || applying; });
   $('direct-object').disabled = !initialized || applying || !defaults?.supports_direct_object;
   $('fridge-door-preset').disabled = $('direct-object').disabled;
+  $('fridge-gap-preset').disabled = $('direct-object').disabled;
 }
 function fill(settings) {
   for (const key of ['object', 'action']) $(key).value = settings[key];
@@ -120,10 +121,11 @@ window.frameViewer.onResult = result => {
   const direct = result.result_mode.endsWith('_direct');
   document.querySelector('.legend').hidden = direct;
   $('download-mask').href = result.mask_url; $('download-mask').hidden = false;
-  text('download-mask', direct ? '下载合并掩膜' : '下载功能掩膜');
+  text('download-mask', result.gap_message ? '下载门缝掩膜' : direct ? '下载合并掩膜' : '下载功能掩膜');
   $('instance-downloads').hidden = !direct;
   if (direct) {
-    text('result-description', `${result.object} · ${result.instances.length} 个物体实例 · 按图像从上到下编号`);
+    text('result-description', result.gap_message ||
+      `${result.object} · ${result.instances.length} 个物体实例 · 按图像从上到下编号`);
     $('instance-downloads').replaceChildren(...result.instances.map(instance => {
       const link = document.createElement('a');
       link.className = 'button secondary'; link.href = instance.url; link.download = instance.file;
@@ -201,19 +203,23 @@ function render(data) {
   const oldRevision = status?.revision;
   const direct = !!data.settings.direct_object;
   const bottle = data.model.bottle_body;
+  const gap = data.model.fridge_gap;
   const foreground = data.model.foreground;
   if (oldRevision !== data.revision) {
     clearResult();
+    $('fridge-gap-preset').hidden = data.camera.id !== 'left_wrist' || defaults.foreground_selector.method !== 'sam3';
     if (direct !== status?.settings.direct_object) selectView('overlay_url');
     $('action-fields').hidden = direct;
     $('prompt-section').hidden = direct || bottle;
     text('result-title', direct ? `物体直出结果 · ${foreground}` : '功能区域结果');
     text('cloud-filter-label', direct ? '仅显示物体实例' : '仅显示可供性区域');
     text('model-description', direct || bottle ? foreground : `${foreground}、PartGLEE、Valen-4B`);
-    text('pipeline-description', bottle ? 'SAM 3 在同一帧中分割整瓶和瓶盖，从目标瓶中扣除匹配的瓶盖。'
+    text('pipeline-description', gap ? 'SAM 3 只保留左腕夹爪上方得分最高的一条门缝。'
+      : bottle ? 'SAM 3 在同一帧中分割整瓶和瓶盖，从目标瓶中扣除匹配的瓶盖。'
       : direct ? `${foreground} 按目标物体名称直接输出各个实例。`
       : `${foreground} 定位目标物体，PartGLEE 分割部件，Valen-4B 判断哪些部件执行指定操作。`);
-    text('pipeline-inputs', bottle ? '前景显示整瓶，功能区域显示瓶身。未匹配到瓶盖时返回空掩膜。'
+    text('pipeline-inputs', gap ? '请将白色冰箱门缝对准夹爪上方。未匹配时返回空掩膜和空点云。'
+      : bottle ? '前景显示整瓶，功能区域显示瓶身。未匹配到瓶盖时返回空掩膜。'
       : direct ? '输入物体名称，查看每个检出实例的掩膜。'
       : '按原图尺寸合并选中的部件。未找到目标时输出空 mask。');
     document.querySelector('[data-view="foreground_url"]').hidden = direct;
@@ -258,7 +264,7 @@ function render(data) {
   text('error', errors.join('\n')); $('error').hidden = !errors.length;
 }
 document.querySelectorAll('.apply-settings').forEach(b => { b.onclick = () => apply(); });
-$('fridge-door-preset').onclick = event => {
+$('fridge-door-preset').onclick = $('fridge-gap-preset').onclick = event => {
   $('object').value = event.currentTarget.value;
   $('direct-object').checked = true;
   markDirty();
@@ -390,6 +396,7 @@ async function poll() {
       const response = await fetch('/api/defaults', {cache: 'no-store'});
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       defaults = await response.json();
+      $('fridge-gap-preset').value = defaults.fridge_gap_prompt;
       for (const [value, preset] of Object.entries(defaults.presets)) {
         const option = document.createElement('option');
         option.value = value; option.textContent = preset.label; $('preset').appendChild(option);
