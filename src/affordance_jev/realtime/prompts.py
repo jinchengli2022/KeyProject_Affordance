@@ -6,6 +6,15 @@ from pathlib import Path
 from string import Formatter
 
 
+def is_bottle(name):
+    return name.strip().lower().replace("_", " ") in ("bottle", "milk bottle", "牛奶瓶", "瓶子")
+
+
+def uses_bottle_body(source, settings):
+    return (source == "sam3" and not settings.get("direct_object") and is_bottle(settings["object"])
+            and settings["action"].strip().lower() == "grasp")
+
+
 def load_defaults(path, profile="standard"):
     defaults = json.loads(Path(path).read_text(encoding="utf-8"))
     orin_prompts = defaults.pop("orin_prompts", {})

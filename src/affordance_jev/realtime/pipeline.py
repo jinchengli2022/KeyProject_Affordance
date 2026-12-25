@@ -1,8 +1,10 @@
-"""Text-guided foreground, PartGLEE parts, Valen direct-role mask."""
+"""Text-guided foreground and either a task-specific or a part-based mask."""
 
 import time
 
 import numpy as np
+
+from .prompts import uses_bottle_body
 
 
 def predict(backend, rgb, settings):
@@ -17,17 +19,25 @@ def predict(backend, rgb, settings):
 
     direct = settings.get("direct_object", False)
     source = backend.config["foreground_selector"]["method"]
-    fg = call("foreground", getattr(backend, source), object_name=settings["object"], direct_object=direct)
+    options = {"object_name": settings["object"], "direct_object": direct}
+    bottle = uses_bottle_body(source, settings)
+    if bottle:
+        options["bottle_grasp"] = True
+    fg = call("foreground", getattr(backend, source), **options)
     foreground = fg["foreground"]
     full_frame = [0, 0, rgb.width, rgb.height]
     common = {
         "foreground": foreground, "settings": settings, "error": None, "timing": timing,
         "regions": fg["regions"], "foreground_decisions": fg["decisions"],
     }
-    if direct:
+    if direct or bottle:
+        if bottle:
+            output = {"result_mode": "functional", "mask": fg["body_mask"], "bottle_body": fg["bottle_body"]}
+        else:
+            output = {"result_mode": f"{source}_direct", "mask": foreground, "instances": fg["instances"],
+                      "instance_masks": fg["instance_masks"]}
         return {
-            **common, "result_mode": f"{source}_direct", "mask": foreground, "crop": full_frame,
-            "instances": fg["instances"], "instance_masks": fg["instance_masks"],
+            **common, **output, "crop": full_frame,
             "requests": {"foreground": fg["requests"]}, "candidates": [], "function_decisions": [],
             "forward_calls": {"foreground": fg["timing"]["backbone_forward_calls"], "parts": 0, "functions": 0},
             "seconds": time.perf_counter() - started,

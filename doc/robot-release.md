@@ -43,7 +43,7 @@ git archive "$candidate" | gzip | ssh "$device" "mkdir '$stage' && tar -xzf - -C
 ssh "$device" "cd '$stage' && source src/launch/realman_env.sh && \"\$CONDA_ROOT/envs/partglee/bin/python\" -u - .runtime/0021.jpg" < test/verify_robot_release.py
 ```
 
-[验收程序](../test/verify_robot_release.py)检查两个入口、三种模型配置的保存帧推理，以及真机优化版的网页、单次推理、掩膜和点云。保存帧用来确认三阶段均执行且输出非空。真机当前画面可能没有瓶子，空掩膜应与推理报错分开记录。验收结束自动关闭本次启动的服务。
+[验收程序](../test/verify_robot_release.py)检查两个入口、三种模型配置的保存帧推理，以及真机优化版的网页、单次推理、掩膜和点云。保存帧检查 SAM 3 瓶身分割仅调用前景模型，YOLOE 仍执行三阶段，两者输出均非空。真机当前画面可能没有瓶子或可匹配的瓶盖，空掩膜应与推理报错分开记录。验收结束自动关闭本次启动的服务。
 
 ## 发布和回退
 

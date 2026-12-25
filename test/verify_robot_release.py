@@ -21,14 +21,16 @@ def check_entry(name, expected, *args):
 
 
 def check_frame(image):
-    # Always run all three stages, even when the live scene has no target.
+    # SAM 3 handles bottle grasp itself. YOLOE still uses both downstream workers.
     from API import Affordance
     for profile, source in (("orin", "sam3"), ("orin", "yoloe"), ("standard", "sam3")):
         with Affordance(profile=profile, foreground=source) as model:
             result = model.predict(image, "bottle", "grasp")
             pixels = int(result["mask"].sum())
             print("保存帧", profile, source, pixels, result["timing"], flush=True)
-            assert pixels and all(result["timing"][k] > 0 for k in ("foreground", "parts", "functions"))
+            assert pixels and result["timing"]["foreground"] > 0
+            for stage in ("parts", "functions"):
+                assert (result["timing"][stage] > 0) == (source == "yoloe")
 
 
 def check_live(script, port):
@@ -89,6 +91,8 @@ def check_live(script, port):
                 offset = 4 + struct.unpack_from("<I", packet)[0]
                 info = json.loads(packet[4:offset])
                 assert info["sequence"] == result["sequence"]
+                assert result["forward_calls"] == {"foreground": 1, "parts": 0, "functions": 0}
+                assert result["bottle_message"]
                 count = info["width"] * info["height"]
                 assert packet[offset+3*count:] == read(result["rgb_url"]) == pinned
                 assert sum(packet[offset+2*count:offset+3*count]) == result["mask_pixels"]

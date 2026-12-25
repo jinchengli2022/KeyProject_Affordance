@@ -19,12 +19,18 @@ from PIL import Image
 from ..paths import PROJECT
 from .history import History
 from .pointcloud import INSTANCE_COLORS, cloud_packet
-from .prompts import validate_settings
+from .prompts import uses_bottle_body, validate_settings
 from .snapshot import ROUTES, object_settings, snapshot_result
 
 WEB = Path(__file__).with_name("web")
 STALE_SECONDS = 3
 CAMERAS = {"head": "头部", "left_wrist": "左腕", "right_wrist": "右腕"}
+BOTTLE_MESSAGES = {
+    "ok": "瓶身已扣除瓶盖",
+    "no_bottle": "未检出瓶子",
+    "no_matching_cap": "未匹配到瓶盖，未输出瓶身",
+    "empty_body": "扣除瓶盖后无可用瓶身",
+}
 
 
 class CameraBusy(RuntimeError):
@@ -319,6 +325,8 @@ class Runtime:
                     origin = f"API · {CAMERAS[query.camera_id]}" if trigger == "api" else "网页手动"
                     task = (f"{self.foreground_name} 物体直出 · {settings['object']}" if settings["direct_object"]
                             else f"{settings['object']} / {settings['action']}")
+                    if "bottle_message" in item["info"]:
+                        task += f" · {item['info']['bottle_message']}"
                     self.log(f"{origin} · 帧 {frame.sequence} · {task} · "
                              f"{prediction['seconds']:.3f}s · {int(prediction['mask'].sum())} px")
                 except Exception as exc:
@@ -404,6 +412,8 @@ class Runtime:
                     ("details", "result.json"),
                 ]},
             }
+            if "bottle_body" in prediction:
+                item["info"]["bottle_message"] = BOTTLE_MESSAGES[prediction["bottle_body"]["status"]]
             if frame.depth_png is not None:
                 item["info"]["depth_url"] = f"/api/result/{result_id}/depth.png"
                 item["info"]["cloud_url"] = f"/api/result/{result_id}/cloud.bin"
@@ -500,6 +510,7 @@ class Runtime:
             frame = self.web_frame
             web_input = {"sequence": frame.sequence,
                          "rgb_url": f"/api/input/{self.revision}/{frame.sequence}.jpg"} if frame else None
+            bottle = uses_bottle_body(self.foreground, self.settings)
             return {
                 "session": self.session,
                 "camera": {"connected": bool(connected), "error": self.camera_error,
@@ -518,7 +529,9 @@ class Runtime:
                            "source": self.source},
                 "model": {"state": self.model_state, "message": self.model_message,
                           "error": self.model_error, "foreground": self.foreground_name,
-                          "name": f"{self.foreground_name} 物体直出" if self.settings["direct_object"]
+                          "bottle_body": bottle,
+                          "name": "SAM 3 整瓶减瓶盖" if bottle else
+                          f"{self.foreground_name} 物体直出" if self.settings["direct_object"]
                           else f"{self.foreground_name} 前景＋PartGLEE 部件＋Valen 功能"},
                 "inference_timing": {
                     "count": self.timed_count,
@@ -562,18 +575,23 @@ class Runtime:
 
     def details(self, item):
         direct = item["prediction"]["result_mode"].endswith("_direct")
+        bottle = item["prediction"].get("bottle_body")
         models = [f"{self.foreground}_model"]
-        if not direct or self.foreground == "yoloe":
+        if self.foreground == "yoloe" or (not direct and not bottle):
             models.append("clip_model")
-        if not direct:
+        if not direct and not bottle:
             models.extend(("partglee_root", "partglee_weights", "valen_model"))
+        note = "mask 对齐本结果 RGB。输入为 RGB、物体名称和操作名称。"
+        if direct:
+            note = f"{self.foreground_name} 按物体名称直接分割。mask.png 是所有检出实例的并集。"
+        elif bottle:
+            note = "SAM 3 整瓶减瓶盖。" + BOTTLE_MESSAGES[bottle["status"]] + "。"
         return {
             **{k: v for k, v in item["prediction"].items() if k not in ("mask", "foreground", "instance_masks")},
             "result": item["info"], "camera": item["frame"].metadata, "pipeline_config": self.config,
             "profile": self.args.profile,
             "models": {key: str(getattr(self.args, key)) for key in models},
-            "note": (f"{self.foreground_name} 按物体名称直接分割。mask.png 是所有检出实例的并集。"
-                     if direct else "mask 对齐本结果 RGB。输入为 RGB、物体名称和操作名称。"),
+            "note": note,
         }
 
     def save(self, result_id):

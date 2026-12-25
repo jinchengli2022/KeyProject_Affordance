@@ -66,6 +66,7 @@ bash scripts/infer_realtime_realman_head_rgbd.sh \
 
 - **开关打开**，SAM 3 用“目标物体名称”在整帧中检索各个实例。`overlay.jpg` 是带编号的实例叠加图，`mask.png` 是全部实例的并集，`instance_01.png` 等文件保存各实例。每帧按中心从上到下编号，单台冰箱的两扇门均检出时，#1 是上门，#2 是下门。
 - **开关关闭（默认）**，填写物体和操作，例如 `fridge / open`。SAM 3 定位冰箱，PartGLEE 分割部件，Valen 判断哪些部件适合该操作。`mask.png` 保存功能区域。
+- **牛奶瓶抓取**，关闭“物体直出”，物体填 `bottle`，操作填 `grasp`，点击“单次推理”。SAM 3 共享一次图像编码，用 `bottle` 和 `bottle cap` 分别解码。前景显示整瓶，叠加图、功能掩膜和区域点云使用扣除匹配瓶盖后的瓶身。未匹配到瓶盖时返回空区域。此任务不调用 PartGLEE 或 Valen，其他任务仍可使用常驻模型。查询历史的详情中可查看 `bottle_body` 和两个提示词。详见[匹配与返回规则](../API/README.md#机器人-http-接口)。
 
 `result.json` 的 `result_mode` 分别为 `sam3_direct` 和 `functional`。旧启动参数 `--instance-prompt "名称"` 会以该名称启用物体直出。
 

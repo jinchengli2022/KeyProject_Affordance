@@ -15,10 +15,12 @@ curl -fsS http://127.0.0.1:8805/api/v1/affordance \
 | 请求示例 | 英文名称 | 实际相机 | 模型提示词 | 识别方式 |
 | --- | --- | --- | --- | --- |
 | `{"object":"冰箱"}` | `fridge` | 左腕 | `dark vertical gap on white surface` | 冰箱门缝直出 |
-| `{"object":"牛奶瓶"}` | `bottle` | 左腕 | `bottle` | `grasp` 抓取区域 |
+| `{"object":"牛奶瓶"}` | `bottle` | 左腕 | `bottle`、`bottle cap` | `grasp` 瓶身区域 |
 | `{"object":"水杯"}` | `cup` | 右腕 | `cup` | `grasp` 抓取区域 |
 
 旧名称 `杯子`、`milk bottle`、`refrigerator` 仍可用。冰箱类请求现定位门缝。需要整扇门时可在 8804 网页使用“冰箱门直出”。请让左腕相机对准白色冰箱门与箱体间的竖缝。模型按外观定位，其他白色表面上的相似竖缝仍可能误检。
+
+默认 SAM 3 的 `bottle / grasp` 使用同一帧的视觉特征分割整瓶和瓶盖，从选中的瓶子中扣除匹配的瓶盖。瓶盖过半像素须落在目标瓶内，且与它的重叠量须唯一最大。没有匹配瓶盖时返回 HTTP 200、`detected=false` 和空点云，8804 的历史记录显示原因。结果保留 `object=bottle`、`action=grasp`、`result_mode=functional`。瓶身区域可以包含瓶颈和瓶底，不代表已求得夹爪位姿。网页手动查询和离线 Python 的相同任务遵循此规则。物体直出仍可查看含盖的整瓶，YOLOE 保留原部件判断流程。
 
 `GET /api/v1/health` 的 `api_cameras` 给出三类任务的相机映射。`camera` 与 `camera_state` 表示网页手动选择及其状态，实际 HTTP 查询的相机以本次响应的 `camera` 为准。`ready` 表示模型已加载且订阅进程没有报告异常。`busy` 表示正在采集、排队或推理。健康检查不触发相机采集，不能保证下次取帧成功。
 
@@ -140,7 +142,7 @@ bash scripts/infer_realman_on_robot_optimized.sh stop
 
 ## 离线图片调用
 
-离线入口 `infer()` 和 `Affordance.predict()` 仍返回字典。使用本地模型处理单帧 RGB 或已对齐的 RGB-D。默认按 SAM 3、PartGLEE、Valen-4B 的顺序定位物体、分割部件、判断操作区域。调用时无需连接相机、ROS 2 或 8804 网页。
+离线入口 `infer()` 和 `Affordance.predict()` 仍返回字典。使用本地模型处理单帧 RGB 或已对齐的 RGB-D。默认 SAM 3 的 `bottle / grasp` 只执行整瓶减瓶盖，其余常规功能任务按 SAM 3、PartGLEE、Valen-4B 的顺序定位物体、分割部件、判断操作区域。调用时无需连接相机、ROS 2 或 8804 网页。
 
 ### 单次调用
 
