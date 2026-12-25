@@ -6,6 +6,14 @@ from pathlib import Path
 from string import Formatter
 
 
+FRIDGE_GAP_PROMPT = "dark vertical gap on white surface"
+
+
+def uses_fridge_gap(source, settings, camera_id):
+    return (source == "sam3" and camera_id == "left_wrist" and settings.get("direct_object", False)
+            and settings["object"].strip().lower() == FRIDGE_GAP_PROMPT)
+
+
 def is_bottle(name):
     return name.strip().lower().replace("_", " ") in ("bottle", "milk bottle", "牛奶瓶", "瓶子")
 

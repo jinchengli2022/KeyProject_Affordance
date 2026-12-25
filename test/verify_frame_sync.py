@@ -29,9 +29,9 @@ def check(folder):
         return data
 
     class SlowBackend(Backend):
-        def predict(self, rgb, settings):
+        def predict(self, rgb, settings, *, camera_id=None):
             assert go.wait(timeout=12)
-            return super().predict(rgb, settings)
+            return super().predict(rgb, settings, camera_id=camera_id)
 
     def delayed(frame, item):
         if frame.sequence == 1:
@@ -120,6 +120,18 @@ def check(folder):
             page.locator('[data-camera=head]').click()
             expect(page.locator('#source-title')).to_have_text('RealMan 头部相机')
             assert [e['camera'] for e in app.history.entries('recent', 0)['items']] == ['right_wrist', 'left_wrist']
+            gap = page.locator('#fridge-gap-preset')
+            expect(gap).to_be_hidden()
+            page.locator('[data-camera=left_wrist]').click()
+            gap.click()
+            expect(page.locator('#object')).to_have_value('dark vertical gap on white surface')
+            expect(page.locator('#pipeline-description')).to_contain_text('夹爪上方')
+            expect(page.locator('#direct-object')).to_be_checked()
+            page.locator('#fridge-door-preset').click()
+            expect(page.locator('#task-title')).to_contain_text('refrigerator door')
+            page.locator('[data-camera=right_wrist]').click()
+            expect(gap).to_be_hidden()
+            assert len(app.camera.requests) == 2 and not errors, errors
             print('取帧和推理连续计时、完成停表、再次清零、输入先显示、点云延迟、同帧结果、刷新、手机布局通过')
         finally:
             app.camera.gate.set()

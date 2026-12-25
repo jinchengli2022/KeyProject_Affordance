@@ -90,9 +90,10 @@ class Sam3Foreground:
         ).pooler_output
         return text, tokens.attention_mask
 
-    def _detections(self, outputs, shape):
+    def _detections(self, outputs, shape, threshold=None):
         result = self.processor.post_process_instance_segmentation(
-            outputs, threshold=self.config["threshold"], mask_threshold=self.config["mask_threshold"],
+            outputs, threshold=self.config["threshold"] if threshold is None else threshold,
+            mask_threshold=self.config["mask_threshold"],
             target_sizes=[shape],
         )[0]
         scores = result["scores"].float().cpu().numpy()
@@ -100,7 +101,7 @@ class Sam3Foreground:
         masks = result["masks"].cpu().numpy().astype(bool, copy=False).reshape(len(scores), *shape)
         return scores, masks, result["boxes"].float().cpu().numpy()
 
-    def segment(self, pixels, prompt, shape):
+    def segment(self, pixels, prompt, shape, threshold=None):
         if prompt != self.prompt:
             self.text, self.attention_mask = self._encode_text(prompt)
             self.prompt = prompt
@@ -108,7 +109,7 @@ class Sam3Foreground:
             from ..cuda_graph import CudaGraph
             self.graph = CudaGraph(self._forward, pixels, self.text, self.attention_mask)
         outputs = (self.graph or self._forward)(pixels, self.text, self.attention_mask)
-        return self._detections(outputs, shape)
+        return self._detections(outputs, shape, threshold)
 
     def _bottle_forward(self, pixels):
         vision = self.model.get_vision_features(pixel_values=pixels)
@@ -131,7 +132,7 @@ class Sam3Foreground:
         result["timing"]["seconds"] = time.perf_counter() - start
         return result
 
-    def predict(self, rgb, object_name, direct_object=False, bottle_grasp=False):
+    def predict(self, rgb, object_name, direct_object=False, bottle_grasp=False, fridge_gap=False):
         import torch
 
         prompt = object_name.strip()
@@ -144,5 +145,7 @@ class Sam3Foreground:
             pixels = inputs.pixel_values.to(device="cuda", dtype=self.model.dtype)
             if bottle_grasp:
                 return self._bottle_grasp(pixels, shape, start)
-            detections = self.segment(pixels, prompt, shape)
-        return prediction("sam3", self.model_path, self.config, prompt, direct_object, start, shape, *detections)
+            config = {**self.config, "threshold": 0.45} if fridge_gap else self.config
+            detections = self.segment(pixels, prompt, shape, config["threshold"])
+        return prediction("sam3", self.model_path, config, prompt, direct_object, start, shape, *detections,
+                          direct_selection="left_wrist_gap" if fridge_gap else "union")

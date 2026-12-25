@@ -22,7 +22,9 @@ class Backend:
     def load(self, progress):
         self.events.append("load")
 
-    def predict(self, rgb, settings):
+    def predict(self, rgb, settings, *, camera_id=None):
+        if settings["object"] == "dark vertical gap on white surface":
+            assert camera_id == "left_wrist"
         self.events.append(settings["object"])
         time.sleep(0.09)  # New frames arrive while this one is being processed.
         mask = np.zeros((rgb.height, rgb.width), bool)

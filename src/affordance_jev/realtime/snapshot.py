@@ -5,11 +5,11 @@ import json
 from zipfile import ZipFile
 
 from .pointcloud import aligned_info, measured_cloud
-from .prompts import is_bottle, validate_settings
+from .prompts import FRIDGE_GAP_PROMPT, is_bottle, validate_settings
 
 
 ROUTES = {
-    "fridge": ("left_wrist", "dark vertical gap on white surface", ""),
+    "fridge": ("left_wrist", FRIDGE_GAP_PROMPT, ""),
     "bottle": ("left_wrist", "bottle", "grasp"),
     "cup": ("right_wrist", "cup", "grasp"),
 }

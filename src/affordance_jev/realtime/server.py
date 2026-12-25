@@ -19,12 +19,17 @@ from PIL import Image
 from ..paths import PROJECT
 from .history import History
 from .pointcloud import INSTANCE_COLORS, cloud_packet
-from .prompts import uses_bottle_body, validate_settings
+from .prompts import FRIDGE_GAP_PROMPT, uses_bottle_body, uses_fridge_gap, validate_settings
 from .snapshot import ROUTES, object_settings, snapshot_result
 
 WEB = Path(__file__).with_name("web")
 STALE_SECONDS = 3
 CAMERAS = {"head": "头部", "left_wrist": "左腕", "right_wrist": "右腕"}
+GAP_MESSAGES = {
+    "selected": "已选中夹爪上方的一条门缝",
+    "outside_gripper": "候选竖缝均未通过夹爪位置筛选",
+    "no_candidate": "未检出达到分数要求的门缝",
+}
 BOTTLE_MESSAGES = {
     "ok": "瓶身已扣除瓶盖",
     "no_bottle": "未检出瓶子",
@@ -302,7 +307,7 @@ class Runtime:
                     infer_start = time.monotonic() - frame.received
                     failure = None
                     try:
-                        prediction = self.backend.predict(image, settings)
+                        prediction = self.backend.predict(image, settings, camera_id=query.camera_id)
                     except Exception as exc:
                         if self.stop.is_set():
                             raise
@@ -327,6 +332,8 @@ class Runtime:
                             else f"{settings['object']} / {settings['action']}")
                     if "bottle_message" in item["info"]:
                         task += f" · {item['info']['bottle_message']}"
+                    if "gap_message" in item["info"]:
+                        task += f" · {item['info']['gap_message']}"
                     self.log(f"{origin} · 帧 {frame.sequence} · {task} · "
                              f"{prediction['seconds']:.3f}s · {int(prediction['mask'].sum())} px")
                 except Exception as exc:
@@ -414,6 +421,8 @@ class Runtime:
             }
             if "bottle_body" in prediction:
                 item["info"]["bottle_message"] = BOTTLE_MESSAGES[prediction["bottle_body"]["status"]]
+            if "fridge_gap" in prediction:
+                item["info"]["gap_message"] = GAP_MESSAGES[prediction["fridge_gap"]]
             if frame.depth_png is not None:
                 item["info"]["depth_url"] = f"/api/result/{result_id}/depth.png"
                 item["info"]["cloud_url"] = f"/api/result/{result_id}/cloud.bin"
@@ -530,6 +539,7 @@ class Runtime:
                 "model": {"state": self.model_state, "message": self.model_message,
                           "error": self.model_error, "foreground": self.foreground_name,
                           "bottle_body": bottle,
+                          "fridge_gap": uses_fridge_gap(self.foreground, self.settings, self.camera_id),
                           "name": "SAM 3 整瓶减瓶盖" if bottle else
                           f"{self.foreground_name} 物体直出" if self.settings["direct_object"]
                           else f"{self.foreground_name} 前景＋PartGLEE 部件＋Valen 功能"},
@@ -582,7 +592,9 @@ class Runtime:
         if not direct and not bottle:
             models.extend(("partglee_root", "partglee_weights", "valen_model"))
         note = "mask 对齐本结果 RGB。输入为 RGB、物体名称和操作名称。"
-        if direct:
+        if "fridge_gap" in item["prediction"]:
+            note = "左腕冰箱门缝只保留夹爪上方最高分的实例。" + GAP_MESSAGES[item["prediction"]["fridge_gap"]] + "。"
+        elif direct:
             note = f"{self.foreground_name} 按物体名称直接分割。mask.png 是所有检出实例的并集。"
         elif bottle:
             note = "SAM 3 整瓶减瓶盖。" + BOTTLE_MESSAGES[bottle["status"]] + "。"
@@ -768,6 +780,7 @@ def make_server(runtime, *, api=False):
                     self.send(runtime.status())
                 elif path == "/api/defaults":
                     self.send({**runtime.defaults, "supports_direct_object": True,
+                               "fridge_gap_prompt": FRIDGE_GAP_PROMPT,
                                "foreground_selector": runtime.config.get("foreground_selector", {})})
                 elif path.startswith("/api/input/"):
                     with runtime.condition:

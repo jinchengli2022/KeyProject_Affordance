@@ -118,9 +118,9 @@ class Backend:
             worker.wait_ready()
             setattr(self, kind, worker)
 
-    def predict(self, rgb, settings):
+    def predict(self, rgb, settings, *, camera_id=None):
         from .pipeline import predict
-        return predict(self, rgb, settings)
+        return predict(self, rgb, settings, camera_id=camera_id)
 
     def close(self):
         with self.lock:

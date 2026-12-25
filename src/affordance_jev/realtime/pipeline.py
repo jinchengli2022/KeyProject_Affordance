@@ -4,10 +4,10 @@ import time
 
 import numpy as np
 
-from .prompts import uses_bottle_body
+from .prompts import uses_bottle_body, uses_fridge_gap
 
 
-def predict(backend, rgb, settings):
+def predict(backend, rgb, settings, *, camera_id=None):
     started = time.perf_counter()
     timing = dict.fromkeys(("objects", "foreground", "parts", "functions"), 0.0)
 
@@ -23,6 +23,8 @@ def predict(backend, rgb, settings):
     bottle = uses_bottle_body(source, settings)
     if bottle:
         options["bottle_grasp"] = True
+    elif uses_fridge_gap(source, settings, camera_id):
+        options["fridge_gap"] = True
     fg = call("foreground", getattr(backend, source), **options)
     foreground = fg["foreground"]
     full_frame = [0, 0, rgb.width, rgb.height]
@@ -36,6 +38,9 @@ def predict(backend, rgb, settings):
         else:
             output = {"result_mode": f"{source}_direct", "mask": foreground, "instances": fg["instances"],
                       "instance_masks": fg["instance_masks"]}
+            if options.get("fridge_gap"):
+                output["fridge_gap"] = ("selected" if fg["instances"] else
+                                        "outside_gripper" if fg["regions"] else "no_candidate")
         return {
             **common, **output, "crop": full_frame,
             "requests": {"foreground": fg["requests"]}, "candidates": [], "function_decisions": [],
