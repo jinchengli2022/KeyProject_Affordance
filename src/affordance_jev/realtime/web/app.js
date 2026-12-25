@@ -133,7 +133,8 @@ window.frameViewer.onResult = result => {
   } else {
     text('legend-action', result.action);
     document.querySelector('.legend i').style.backgroundColor = `rgb(${(result.function_color_rgb || [255, 60, 40]).join(',')})`;
-    text('result-description', `${result.object} / ${result.action} · ${result.mask_pixels.toLocaleString()} px · 选中 ${result.selected_parts}/${result.part_candidates} 个部件`);
+    const detail = result.bottle_message || `选中 ${result.selected_parts}/${result.part_candidates} 个部件`;
+    text('result-description', `${result.object} / ${result.action} · ${result.mask_pixels.toLocaleString()} px · ${detail}`);
   }
   $('download-depth').hidden = !result.depth_url;
   if (result.depth_url) $('download-depth').href = result.depth_url;
@@ -199,18 +200,21 @@ function render(data) {
   if (data.history_key && status?.history_key !== data.history_key) window.refreshRecentQueries?.();
   const oldRevision = status?.revision;
   const direct = !!data.settings.direct_object;
+  const bottle = data.model.bottle_body;
   const foreground = data.model.foreground;
   if (oldRevision !== data.revision) {
     clearResult();
     if (direct !== status?.settings.direct_object) selectView('overlay_url');
     $('action-fields').hidden = direct;
-    $('prompt-section').hidden = direct;
+    $('prompt-section').hidden = direct || bottle;
     text('result-title', direct ? `物体直出结果 · ${foreground}` : '功能区域结果');
     text('cloud-filter-label', direct ? '仅显示物体实例' : '仅显示可供性区域');
-    text('model-description', direct ? foreground : `${foreground}、PartGLEE、Valen-4B`);
-    text('pipeline-description', direct ? `${foreground} 按目标物体名称直接输出各个实例。`
+    text('model-description', direct || bottle ? foreground : `${foreground}、PartGLEE、Valen-4B`);
+    text('pipeline-description', bottle ? 'SAM 3 在同一帧中分割整瓶和瓶盖，从目标瓶中扣除匹配的瓶盖。'
+      : direct ? `${foreground} 按目标物体名称直接输出各个实例。`
       : `${foreground} 定位目标物体，PartGLEE 分割部件，Valen-4B 判断哪些部件执行指定操作。`);
-    text('pipeline-inputs', direct ? '输入物体名称，查看每个检出实例的掩膜。'
+    text('pipeline-inputs', bottle ? '前景显示整瓶，功能区域显示瓶身。未匹配到瓶盖时返回空掩膜。'
+      : direct ? '输入物体名称，查看每个检出实例的掩膜。'
       : '按原图尺寸合并选中的部件。未找到目标时输出空 mask。');
     document.querySelector('[data-view="foreground_url"]').hidden = direct;
     document.querySelector('[data-view="overlay_url"]').textContent = direct ? '物体实例叠加' : '功能叠加';
@@ -323,7 +327,7 @@ $('load-details').onclick = async () => {
       definition: data.settings.definition, timing: data.timing, forward_calls: data.forward_calls,
       foreground_decisions: data.foreground_decisions, function_decisions: data.function_decisions,
       instances: data.instances,
-      branch_selection: data.branch_selection,
+      branch_selection: data.branch_selection, bottle_body: data.bottle_body,
       actual_requests: data.requests,
     }, null, 2));
   } catch (error) { notice(error.message); }

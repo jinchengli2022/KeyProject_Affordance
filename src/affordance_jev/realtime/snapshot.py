@@ -5,7 +5,7 @@ import json
 from zipfile import ZipFile
 
 from .pointcloud import aligned_info, measured_cloud
-from .prompts import validate_settings
+from .prompts import is_bottle, validate_settings
 
 
 ROUTES = {
@@ -22,7 +22,7 @@ def object_settings(name, prompts):
         key = "fridge"
     elif key in ("水杯", "杯子", "water cup"):
         key = "cup"
-    elif key in ("牛奶瓶", "瓶子", "milk bottle"):
+    elif is_bottle(key):
         key = "bottle"
     if key not in ROUTES:
         raise ValueError("object 仅支持冰箱、牛奶瓶、水杯（fridge、bottle、cup）")

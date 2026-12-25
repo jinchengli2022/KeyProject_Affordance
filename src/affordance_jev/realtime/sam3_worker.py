@@ -2,7 +2,36 @@
 import math
 import time
 
+import numpy as np
+
 from .foreground import prediction
+
+
+def bottle_body(bottles, decisions, caps, scores):
+    """Assign a cap only to the bottle containing a unique majority of its pixels."""
+    body = np.zeros(bottles.shape[1:], dtype=bool)
+    selected = {i for i, decision in enumerate(decisions) if decision["selected"]}
+    matches = []
+    removed = np.zeros_like(body)
+    for cap, score in zip(caps, scores):
+        if not selected or not cap.any():
+            continue
+        overlap = np.count_nonzero(bottles[:, cap], axis=1)
+        i = int(overlap.argmax())
+        if i not in selected or 2 * overlap[i] <= cap.sum() or np.count_nonzero(overlap == overlap[i]) != 1:
+            continue
+        body |= bottles[i]
+        removed |= cap
+        matches.append({"region_id": decisions[i]["region_id"], "score": float(score),
+                        "overlap_pixels": int(overlap[i])})
+    body &= ~removed
+    if not selected:
+        status = "no_bottle"
+    elif not matches:
+        status = "no_matching_cap"
+    else:
+        status = "ok" if body.any() else "empty_body"
+    return body, {"status": status, "cap_count": len(caps), "matches": matches}
 
 
 def validate_config(config):
@@ -46,32 +75,63 @@ class Sam3Foreground:
         ).to("cuda").eval()
         self.graph = None
         self.prompt = None
+        self.bottle_text = None
+        self.bottle_graph = None
         if config.get("cuda_graph"):
             self.model.detr_encoder._prepare_multilevel_features = _single_level_features
 
     def _forward(self, pixels, text, mask):
         return self.model(pixel_values=pixels, text_embeds=text, attention_mask=mask)
 
+    def _encode_text(self, prompt):
+        tokens = self.processor(text=prompt, return_tensors="pt").to(device="cuda")
+        text = self.model.get_text_features(
+            input_ids=tokens.input_ids, attention_mask=tokens.attention_mask,
+        ).pooler_output
+        return text, tokens.attention_mask
+
+    def _detections(self, outputs, shape):
+        result = self.processor.post_process_instance_segmentation(
+            outputs, threshold=self.config["threshold"], mask_threshold=self.config["mask_threshold"],
+            target_sizes=[shape],
+        )[0]
+        scores = result["scores"].float().cpu().numpy()
+        # With zero detections the processor leaves the empty batch at decoder resolution.
+        masks = result["masks"].cpu().numpy().astype(bool, copy=False).reshape(len(scores), *shape)
+        return scores, masks, result["boxes"].float().cpu().numpy()
+
     def segment(self, pixels, prompt, shape):
         if prompt != self.prompt:
-            tokens = self.processor(text=prompt, return_tensors="pt").to(device="cuda")
-            self.text = self.model.get_text_features(
-                input_ids=tokens.input_ids, attention_mask=tokens.attention_mask,
-            ).pooler_output
-            self.attention_mask = tokens.attention_mask
+            self.text, self.attention_mask = self._encode_text(prompt)
             self.prompt = prompt
         if self.config.get("cuda_graph") and self.graph is None:
             from ..cuda_graph import CudaGraph
             self.graph = CudaGraph(self._forward, pixels, self.text, self.attention_mask)
         outputs = (self.graph or self._forward)(pixels, self.text, self.attention_mask)
-        result = self.processor.post_process_instance_segmentation(
-            outputs, threshold=self.config["threshold"], mask_threshold=self.config["mask_threshold"],
-            target_sizes=[shape],
-        )[0]
-        return (result["scores"].float().cpu().numpy(), result["masks"].cpu().numpy().astype(bool, copy=False),
-                result["boxes"].float().cpu().numpy())
+        return self._detections(outputs, shape)
 
-    def predict(self, rgb, object_name, direct_object=False):
+    def _bottle_forward(self, pixels):
+        vision = self.model.get_vision_features(pixel_values=pixels)
+        return tuple(self.model(vision_embeds=vision, text_embeds=text, attention_mask=mask)
+                     for text, mask in self.bottle_text)
+
+    def _bottle_grasp(self, pixels, shape, start):
+        if self.bottle_text is None:
+            self.bottle_text = (self._encode_text("bottle"), self._encode_text("bottle cap"))
+        if self.config.get("cuda_graph") and self.bottle_graph is None:
+            from ..cuda_graph import CudaGraph
+            self.bottle_graph = CudaGraph(self._bottle_forward, pixels)
+        whole, caps = (self.bottle_graph or self._bottle_forward)(pixels)
+        scores, masks, boxes = self._detections(whole, shape)
+        cap_scores, cap_masks, _ = self._detections(caps, shape)
+        result = prediction("sam3", self.model_path, self.config, "bottle", False, start,
+                            shape, scores, masks, boxes)
+        result["body_mask"], result["bottle_body"] = bottle_body(masks, result["decisions"], cap_masks, cap_scores)
+        result["requests"].append({**result["requests"][0], "text": "bottle cap", "selection": "match_bottle"})
+        result["timing"]["seconds"] = time.perf_counter() - start
+        return result
+
+    def predict(self, rgb, object_name, direct_object=False, bottle_grasp=False):
         import torch
 
         prompt = object_name.strip()
@@ -82,5 +142,7 @@ class Sam3Foreground:
         with torch.inference_mode():
             inputs = self.processor(images=rgb.convert("RGB"), return_tensors="pt")
             pixels = inputs.pixel_values.to(device="cuda", dtype=self.model.dtype)
+            if bottle_grasp:
+                return self._bottle_grasp(pixels, shape, start)
             detections = self.segment(pixels, prompt, shape)
         return prediction("sam3", self.model_path, self.config, prompt, direct_object, start, shape, *detections)

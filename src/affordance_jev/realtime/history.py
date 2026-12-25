@@ -21,6 +21,7 @@ def summary(key, details):
         "key": key, "time": result.get("completed_at") or result.get("recorded_at") or result["received_at"],
         "object": result["object"], "action": result.get("action"), "sequence": result["sequence"],
         "requested_object": result.get("requested_object"),
+        "bottle_message": result.get("bottle_message"),
         "camera": details.get("camera", {}).get("camera", {}).get("id"),
         "seconds": result["seconds"], "mask_pixels": result["mask_pixels"], "error": result.get("error"),
         "mode": result.get("result_mode", "functional"), "trigger": result.get("trigger"),

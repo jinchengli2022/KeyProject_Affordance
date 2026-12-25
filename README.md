@@ -30,6 +30,8 @@ print(rgb.shape, point_cloud.shape)
 
 传入物体名字符串即可。冰箱用左腕 `dark vertical gap on white surface` 直出门缝，牛奶瓶用左腕 `bottle / grasp`，水杯用右腕 `cup / grasp`。同一对 RGB-D 返回两个 NumPy 数组。
 
+原版和优化版的 SAM 3 在 `bottle / grasp` 时只分割整瓶和瓶盖，输出扣除匹配瓶盖后的可见瓶身。瓶盖缺失、被遮挡或无法匹配时可能返回空区域和空点云。8804 的查询历史显示扣盖状态。手动查询时关闭“物体直出”，物体填 `bottle`，操作填 `grasp`。打开直出可查看含盖整瓶。
+
 - `rgb` 是网页显示的叠加结果，形状为 `(H, W, 3)`，类型为 `uint8`，颜色顺序为 RGB。
 - `point_cloud` 对应网页的识别区域实测点云。形状为 `(N, 6)`，类型为 `float32`，每行是相机光学坐标 `X, Y, Z`（米）和原色 `R, G, B`（0–255）。无可用点时返回 `(0, 6)`。
 
